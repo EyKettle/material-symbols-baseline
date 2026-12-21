@@ -1,0 +1,9 @@
+Material Symbols
+Copyright Google LLC
+
+Licensed under the Apache License, Version 2.0.
+
+The fonts in assets/ are modified versions of Material Symbols:
+glyphs are translated and font metrics are corrected so icons
+align with text baseline and cap height, and each family is
+renamed to "Material Symbols Baseline <Variant>" (Outlined, Rounded, Sharp).

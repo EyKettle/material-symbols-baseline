@@ -1,0 +1,42 @@
+{
+  "description": "Material Symbols corrected to align with text baseline and cap height — no container discipline, no CSS compensation.",
+  "exports": {
+    "./outlined.css": "./assets/outlined.css",
+    "./package.json": "./package.json",
+    "./rounded.css": "./assets/rounded.css",
+    "./sharp.css": "./assets/sharp.css"
+  },
+  "files": [
+    "assets",
+    "NOTICE"
+  ],
+  "keywords": [
+    "material-symbols",
+    "icon-font",
+    "vite-plugin",
+    "font-subsetting"
+  ],
+  "license": "Apache-2.0",
+  "name": "material-symbols-baseline",
+  "optionalDependencies": {
+    "fontverter": "^2.1.0",
+    "harfbuzzjs": "^1.6.4"
+  },
+  "peerDependencies": {
+    "vite": "^6.0.0 || ^7.0.0 || ^8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EyKettle/material-symbols-baseline.git"
+  },
+  "sideEffects": [
+    "*.css"
+  ],
+  "type": "module",
+  "version": "0.1.0"
+}

@@ -35,42 +35,81 @@ That works in most cases, but not inline with text.
 Variable axes (FILL, GRAD, opsz, wght) are preserved.
 At scale 1.0, gvar deltas need no adjustment.
 
-Measured at 64px against a system-font capital A (ink 46px, on the baseline):
-`info` ink is 50px above and 4px below the baseline, center 23px above it, matching A.
+Measured at 64px against a system-font capital A (ink 46px, on the baseline): `info` ink is 50px above and 4px below the baseline, center 23px above it, matching A.
 `article` ink is 47px above and 1px below, same center.
 
 ## Usage
 
-Corrected fonts and glyph maps are in `assets/` for the outlined, rounded, and sharp variants.
+Corrected fonts and icon data are in `assets/` for the outlined, rounded, and sharp variants.
 
-CSS needs no alignment compensation:
+Without the plugin, the CSS subpaths point to the full corrected font:
 
-```css
-@font-face {
-  font-family: "Material Symbols Baseline Outlined";
-  font-weight: 100 700;
-  font-display: block;
-  src: url("/assets/icon-font.woff2") format("woff2");
-}
+```js
+import "material-symbols-baseline/outlined.css"
+```
 
-span.icon {
-  font-size: 1em;
-  font-weight: inherit;
-}
-span.icon::before {
-  content: attr(data-icon);
-  font-family: "Material Symbols Baseline Outlined";
+```html
+<span class="material-symbols-outlined">home</span>
+```
+
+With the Vite plugin, fonts are subset at build time to the icons actually referenced:
+
+```js
+import fontReducer, { icon } from "material-symbols-baseline"
+
+export default {
+  plugins: [
+    fontReducer({
+      root: "src",
+      scan: (s) => [
+        ...s.files("**/*.jsx", s.jsx("Icon").attr("id").variantFrom("variant")),
+        ...s.files("**/*.css", s.css(".icon::before").property("content")),
+      ],
+    }),
+  ],
 }
 ```
 
-> [!WARNING]
-> Do not copy the official class verbatim.
-> Its `font-size: 24px` breaks the size relationship with text, and its `font-weight: normal` blocks weight inheritance, so icons next to bold text stay thin.
+`icon("home")` returns the name unchanged and types its argument as `IconName`, the union of all 4326 ligature names generated from the fonts.
+The plugin counts calls that resolve to this package's `icon` export on every module `transform`, so those need no scan rule.
 
-## Subsetting
+Options:
 
-`scripts/vite-plugin.mjs` subsets the corrected font at build time by glyph ID, using harfbuzzjs.
-Dependencies: `harfbuzzjs`, `fontverter`.
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `root` | `string` | required | Base directory for scan globs. |
+| `logLevel` | `'silent' \| 'error' \| 'warn' \| 'info'` | `'warn'` | Filters warnings and the summary; config errors and missing dependencies always throw. |
+| `warnings` | `boolean` | `true` | Suppresses non-fatal warnings; config errors and missing dependencies still throw. |
+| `defaultVariant` | `Variant` | `'outlined'` | Variant used when a reference has no variant source. |
+| `variants` | `Variant[]` | empty | Variants treated as in use without a CSS import. |
+| `scan` | `(s) => Rule[]` | none | Custom scan rules; without it only the built-in `icon` probe collects references. |
+
+Scan rules combine an anchor, a value position and a variant source:
+
+- Anchors: `s.jsx(tag)`, `s.css(selector)`, `s.call(module, export)`.
+- Value positions: `.attr(name)`, `.text()`, `.property(name)`, `.arg(index)`.
+- Variant sources: `.variant(const)`, `.variantFrom(name)`.
+- `s.files(glob, ...rules)` binds rules to a glob relative to `root`.
+
+JSX anchors match a `JSXIdentifier` equal to `tag` with an exact attribute name; values must be JS string literals, static template literals or static text children.
+A JSX attribute spread before the matched attribute does not affect the match; a spread after it is not interpreted, so the attribute value is still taken from the literal.
+CSS anchors match any selector in the rule's selector list that is AST-equal to the anchor selector; property names compare case-insensitively; nested rules resolve their parent selector before matching; `content` takes the string tokens before `/` and decodes CSS escapes, and `none`/`normal` yield empty text without a warning.
+Call anchors follow imports, named re-exports, `export *` and namespace members to the target export through the Vite resolver.
+
+All references are merged by `(variant, name)`.
+
+### Variants
+
+The in-use variants come from imports of the package CSS entries and the `variants` option.
+Build emits a content-hashed font per imported variant and a stable `assets/material-symbols-<variant>.woff2` for a variant only listed in `variants`.
+A reference to a variant that is not in use is not counted and produces a warning.
+An in-use variant with no references emits a valid empty subset (`.notdef` only, four axes preserved) without warning.
+
+Dev mode rewrites the package CSS font URL to a middleware endpoint that serves the full corrected font, and rescans matched files on watcher events.
+
+### Subsetting
+
+`src/subset.js` subsets the corrected font by glyph ID with harfbuzzjs, preserving `rlig`/`rclt`, `NO_LAYOUT_CLOSURE`, all four variable axes and `FeatureVariations`, so the `FILL` axis can switch from the base glyph to the fill glyph.
 
 Two facts make naive subsetting fail:
 
@@ -80,25 +119,9 @@ Two facts make naive subsetting fail:
   Without closure, ligature glyphs are dropped.
   Subsetting by glyph ID with `NO_LAYOUT_CLOSURE` avoids both.
 
-Measured: 9 icons subset to 9836 bytes, 33 glyphs, all four variable axes intact.
-Dev mode serves the full corrected font at the same URL, so any icon can be tried without registering usage first.
-
-```js
-import { iconFont } from "./scripts/vite-plugin.mjs"
-
-export default {
-  plugins: [
-    iconFont({
-      srcDir: "./src",
-      fontPath: "./assets/material-symbols-outlined.woff2",
-      glyphMapPath: "./assets/icon-glyphs-outlined.json",
-    }),
-  ],
-}
-```
-
-The plugin scans source files for `<Icon id="...">` by default.
-Pass a custom `pattern` if your usage shape differs.
+The plugin reads `assets/icon-data-<variant>.json` only: a name absent from that table is an unknown icon.
+Warnings are printed through the Vite logger with `file:line:column`, cause and suggestion; each call site warns once per category per session; a per-variant count summary is printed at the end; warnings never fail the build.
+Known uncovered scenarios: non-literal expressions (variables, function results, conditional expressions), non-exact CSS selectors and CSS-in-JS, non-JSX template output, component wrappers or aliases that hide the target tag, computed member calls such as `msb['icon']('home')`, and function-local aliases such as `const g = icon; g('home')`.
 
 ## Regenerating
 
@@ -107,6 +130,7 @@ pip install fonttools brotli
 python3 scripts/fetch-upstream.py /tmp/upstream
 python3 scripts/correct-font.py outlined /tmp/upstream/outlined.woff2 assets/material-symbols-outlined.woff2 assets/icon-glyphs-outlined.json
 python3 scripts/verify-font.py outlined assets/material-symbols-outlined.woff2 assets/icon-glyphs-outlined.json
+python3 scripts/generate-icon-data.py assets src/types/icon-names.d.ts
 ```
 
 Repeat per variant (`rounded`, `sharp`).

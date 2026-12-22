@@ -35,42 +35,81 @@ Google 自己的页面靠容器纪律：flex 包裹、`align-items: center`、`m
 变量轴（FILL、GRAD、opsz、wght）完整保留。
 缩放系数 1.0 时 gvar 差值不需要改动。
 
-64px 下对系统字体大写 A 测距（墨迹 46px，贴基线）：
-`info` 墨迹基线上 50px、基线下 4px，中心在基线上 23px，与 A 重合。
+64px 下对系统字体大写 A 测距（墨迹 46px，贴基线）： `info` 墨迹基线上 50px、基线下 4px，中心在基线上 23px，与 A 重合。
 `article` 墨迹基线上 47px、基线下 1px，中心相同。
 
 ## 使用
 
-修正字体和映射表在 `assets/`，含 outlined、rounded、sharp 三变体。
+修正字体和图标数据在 `assets/`，含 outlined、rounded、sharp 三变体。
 
-CSS 不需要任何对齐补偿：
+不启用插件时，CSS 子路径直接指向完整修正字体：
 
-```css
-@font-face {
-  font-family: "Material Symbols Baseline Outlined";
-  font-weight: 100 700;
-  font-display: block;
-  src: url("/assets/icon-font.woff2") format("woff2");
-}
+```js
+import "material-symbols-baseline/outlined.css"
+```
 
-span.icon {
-  font-size: 1em;
-  font-weight: inherit;
-}
-span.icon::before {
-  content: attr(data-icon);
-  font-family: "Material Symbols Baseline Outlined";
+```html
+<span class="material-symbols-outlined">home</span>
+```
+
+启用 Vite 插件后，构建期按实际引用的图标子集化字体：
+
+```js
+import fontReducer, { icon } from "material-symbols-baseline"
+
+export default {
+  plugins: [
+    fontReducer({
+      root: "src",
+      scan: (s) => [
+        ...s.files("**/*.jsx", s.jsx("Icon").attr("id").variantFrom("variant")),
+        ...s.files("**/*.css", s.css(".icon::before").property("content")),
+      ],
+    }),
+  ],
 }
 ```
 
-> [!WARNING]
-> 不要照抄官方类。
-> 它的 `font-size: 24px` 破坏与文本的字号关系，`font-weight: normal` 压住字重继承，粗体文本旁的图标不粗。
+`icon("home")` 原样返回名字，并把参数类型约束为 `IconName`——从字体生成的 4326 个连字名的联合类型。
+插件在每个模块 `transform` 时解析调用，解析到本包 `icon` 导出的调用即计数，无需扫描规则。
 
-## 子集化
+选项：
 
-`scripts/vite-plugin.mjs` 在构建时按 glyph ID 子集化修正字体，底层是 harfbuzzjs。
-依赖：`harfbuzzjs`、`fontverter`。
+| 选项 | 类型 | 默认 | 作用 |
+| --- | --- | --- | --- |
+| `root` | `string` | 必填 | 扫描 glob 的基准目录。 |
+| `logLevel` | `'silent' \| 'error' \| 'warn' \| 'info'` | `'warn'` | 过滤警告与汇总；配置错误与依赖缺失始终抛错。 |
+| `warnings` | `boolean` | `true` | 关闭非致命警告；配置错误与依赖缺失仍抛错。 |
+| `defaultVariant` | `Variant` | `'outlined'` | 缺少变体来源的引用使用的变体。 |
+| `variants` | `Variant[]` | 空 | 不依赖 CSS 导入的在用变体。 |
+| `scan` | `(s) => Rule[]` | 无 | 自定义扫描规则；未提供时只有内置 `icon` 探针收集引用。 |
+
+扫描规则由锚点、值位置、变体来源组成：
+
+- 锚点：`s.jsx(tag)`、`s.css(selector)`、`s.call(module, export)`。
+- 值位置：`.attr(name)`、`.text()`、`.property(name)`、`.arg(index)`。
+- 变体来源：`.variant(const)`、`.variantFrom(name)`。
+- `s.files(glob, ...rules)` 把规则绑定到相对 `root` 的 glob。
+
+JSX 锚点要求标签是等于 `tag` 的 `JSXIdentifier`、属性名精确相等；值只接受 JS 字符串字面量、静态模板字面量或静态文本子节点。
+匹配属性之前的 JSX 属性展开不影响匹配；之后的属性展开不参与解释，属性值仍取字面量。
+CSS 锚点在规则的每个选择器中匹配任意一个与锚点选择器 AST 语义相等的选择器；属性名比较不区分大小写；嵌套规则先解析父选择器再匹配；`content` 取 `/` 之前的字符串 token 并解码 CSS 转义，`none`/`normal` 得到空文本且不警告。
+`call` 锚点经 Vite 解析器沿 import、具名转导出、`export *`、命名空间成员追到目标导出。
+
+所有引用按 `(variant, name)` 合并去重。
+
+### 变体
+
+在用变体由包内 CSS 入口的导入和 `variants` 选项共同决定。
+构建期为每个被导入的变体发出带内容哈希的字体；仅由 `variants` 指定而未被导入的变体按稳定名 `assets/material-symbols-<variant>.woff2` 发出。
+引用未在用变体时不计数并警告。
+在用变体没有引用时发出合法空子集（仅 `.notdef`、保留四条轴），不警告。
+
+开发模式把包内 CSS 的字体 URL 改写到返回完整修正字体的中间件端点，并在 watcher 事件时重扫匹配文件。
+
+### 子集化
+
+`src/subset.js` 用 harfbuzzjs 按 glyph ID 子集化修正字体，保留 `rlig`/`rclt`、`NO_LAYOUT_CLOSURE`、四条变量轴与 `FeatureVariations`，使 `FILL` 轴能从基础字形切到填充字形。
 
 两个事实让朴素子集化失效：
 
@@ -80,25 +119,9 @@ span.icon::before {
   关掉 closure 又丢连字字形。
   按 glyph ID 子集化加 `NO_LAYOUT_CLOSURE` 两头都避开。
 
-实测：9 个图标子集化产物 9836 字节，33 个字形，四条变量轴完整。
-dev 模式在同一 URL 提供修正版全量字体，可以随便试任何图标，不需要先登记用法。
-
-```js
-import { iconFont } from "./scripts/vite-plugin.mjs"
-
-export default {
-  plugins: [
-    iconFont({
-      srcDir: "./src",
-      fontPath: "./assets/material-symbols-outlined.woff2",
-      glyphMapPath: "./assets/icon-glyphs-outlined.json",
-    }),
-  ],
-}
-```
-
-插件默认扫描源码里的 `<Icon id="...">`。
-用法形状不同时传自定义 `pattern`。
+插件只读 `assets/icon-data-<variant>.json`：名字不在表中即未知图标。
+警告经 Vite logger 输出，带 `文件:行:列`、原因与建议；同一调用点每类警告每会话只警告一次；结束时按变体输出引用数汇总；警告不使构建失败。
+已知未覆盖场景：非字面量表达式（变量、函数返回值、条件表达式）、非精确 CSS 选择器与 CSS-in-JS、非 JSX 模板输出、隐藏目标标签的组件包裹或别名、计算成员调用如 `msb['icon']('home')`，以及函数内局部别名如 `const g = icon; g('home')`。
 
 ## 重新生成
 
@@ -107,6 +130,7 @@ pip install fonttools brotli
 python3 scripts/fetch-upstream.py /tmp/upstream
 python3 scripts/correct-font.py outlined /tmp/upstream/outlined.woff2 assets/material-symbols-outlined.woff2 assets/icon-glyphs-outlined.json
 python3 scripts/verify-font.py outlined assets/material-symbols-outlined.woff2 assets/icon-glyphs-outlined.json
+python3 scripts/generate-icon-data.py assets src/types/icon-names.d.ts
 ```
 
 每个变体重复一遍（`rounded`、`sharp`）。

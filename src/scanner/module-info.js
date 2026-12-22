@@ -98,6 +98,8 @@ export function analyzeModule(ast) {
   const moduleScope = ast.program
   const scopeAliases = new Map([[moduleScope, new Map()]])
   const scopeConsts = new Map([[moduleScope, new Map()]])
+  const scopeObjects = new Map([[moduleScope, new Map()]])
+  let defaultObject = null
   const scopeParent = new Map([[moduleScope, null]])
   const scopeOf = new Map()
 
@@ -123,16 +125,22 @@ export function analyzeModule(ast) {
       scopeParent.set(childScope, scope)
       scopeAliases.set(childScope, new Map())
       scopeConsts.set(childScope, new Map())
+      scopeObjects.set(childScope, new Map())
     } else if (node.type === 'BlockStatement' && node !== ast.program) {
       childScope = node
       scopeParent.set(childScope, scope)
       scopeAliases.set(childScope, new Map())
       scopeConsts.set(childScope, new Map())
+      scopeObjects.set(childScope, new Map())
     }
     if (node.type === 'VariableDeclaration') {
       const target = node.kind === 'var' ? nearestFunctionScope(childScope) : childScope
       collectAliases(node, scopeAliases.get(target) ?? scopeAliases.get(moduleScope))
       collectStringConsts(node, scopeConsts.get(target) ?? scopeConsts.get(moduleScope))
+      collectObjectConsts(node, scopeObjects.get(target) ?? scopeObjects.get(moduleScope))
+    }
+    if (node.type === 'ExportDefaultDeclaration' && node.declaration?.type === 'ObjectExpression') {
+      defaultObject = node.declaration
     }
     for (const key of Object.keys(node)) {
       if (key === 'loc' || key === 'extra' || key === 'errors' || key === 'comments' || key === 'tokens') continue
@@ -150,6 +158,8 @@ export function analyzeModule(ast) {
     moduleScope,
     scopeAliases,
     scopeConsts,
+    scopeObjects,
+    defaultObject,
     scopeParent,
     scopeOf,
   }
@@ -210,7 +220,23 @@ function collectAliases(declaration, aliases) {
   }
 }
 
+function collectObjectConsts(declaration, objects) {
+  for (const declarator of declaration.declarations) {
+    if (declarator.id.type === 'Identifier' && declarator.init?.type === 'ObjectExpression') {
+      objects.set(declarator.id.name, declarator.init)
+    }
+  }
+}
 
+export function lookupObject(info, name, scope) {
+  let current = scope ?? info.moduleScope
+  while (current) {
+    const map = info.scopeObjects.get(current)
+    if (map?.has(name)) return map.get(name)
+    current = info.scopeParent.get(current)
+  }
+  return null
+}
 
 function collectStringConsts(declaration, consts) {
   for (const declarator of declaration.declarations) {

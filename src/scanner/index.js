@@ -7,6 +7,7 @@ import { analyzeModule } from './module-info.js'
 import { matchJsxRules } from './jsx.js'
 import { matchCssRules, parseCss } from './css.js'
 import { matchCallRules } from './call.js'
+import { loadModuleInfo } from './resolution.js'
 import { PACKAGE_NAME } from '../constants.js'
 
 const JS_EXTENSIONS = /\.(?:[cm]?[jt]sx?)$/i
@@ -70,7 +71,14 @@ export async function scanFile({ file, code, entries, root, defaultVariant, reso
     return []
   }
   if (jsxRules.length > 0) {
-    hits.push(...matchJsxRules(ast, jsxRules, defaultVariant))
+    hits.push(
+      ...(await matchJsxRules(ast, jsxRules, defaultVariant, {
+        file,
+        info: analyzeModule(ast),
+        resolver,
+        loadModuleInfo,
+      })),
+    )
   }
   if (callRules.length > 0) {
     const info = analyzeModule(ast)

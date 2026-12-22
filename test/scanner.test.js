@@ -34,7 +34,7 @@ test('variant resolution: default, const, invalid, dynamic', () => {
   assert.equal(dynamic.warn.category, 'non-static-value')
 })
 
-test('JSX matching: literal attr, static text, dynamic values', () => {
+test('JSX matching: literal attr, static text, dynamic values', async () => {
   const code = `
     export function A() {
       return <div>
@@ -52,7 +52,7 @@ test('JSX matching: literal attr, static text, dynamic values', () => {
     s.jsx('Icon').attr('id').variantFrom('variant'),
     s.jsx('span').text().variant('outlined'),
   ]
-  const hits = matchJsxRules(ast, rules, 'outlined')
+  const hits = await matchJsxRules(ast, rules, 'outlined')
   assert.deepEqual(
     hits.map((hit) => [hit.value, hit.nonStatic, hit.variant]),
     [
@@ -170,11 +170,11 @@ test('options: required root and defaults', () => {
   assert.deepEqual(normalized.variants, [])
 })
 
-test('JSX multiline text collapses to single spaces', () => {
+test('JSX multiline text collapses to single spaces', async () => {
   const code = `const a = <span>home\n  icon</span>; const b = <span>10\nk</span>`
   const ast = parseModule(code, 'a.jsx')
   const { s } = createScanBuilder()
-  const hits = matchJsxRules(ast, [s.jsx('span').text()], 'outlined')
+  const hits = await matchJsxRules(ast, [s.jsx('span').text()], 'outlined')
   assert.deepEqual(hits.map((hit) => hit.value), ['home icon', '10 k'])
 })
 
@@ -297,7 +297,7 @@ test('unresolved call with a missing argument still reports nonStatic', async ()
   assert.equal(hits[0].resolution?.state, 'unresolved')
 })
 
-test('staticString unwraps TypeScript assertions', () => {
+test('staticString unwraps TypeScript assertions', async () => {
   const code = `
     export const a = 'home' as const
     export const b = 'search'!
@@ -308,7 +308,7 @@ test('staticString unwraps TypeScript assertions', () => {
   `
   const ast = parseModule(code, 'a.ts')
   const { s } = createScanBuilder()
-  const hits = matchJsxRules(ast, [], 'outlined')
+  const hits = await matchJsxRules(ast, [], 'outlined')
   assert.deepEqual(hits, [])
   const values = []
   walk(ast.program, (node) => {
@@ -349,4 +349,51 @@ test('call matching counts function-local aliases and computed member calls', as
   const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
   setModuleInfoResolver(null)
   assert.deepEqual(hits.map((hit) => hit.value), ['home', 'menu'])
+})
+
+test('JSX attribute spread resolves inline objects, same-file consts and imported consts up to L3', async () => {
+  const { s } = createScanBuilder()
+  const rules = [s.jsx('Icon').attr('id').variantFrom('variant')]
+  const cases = [
+    ['L1 inline object', `export const a = <Icon {...{ id: "home" }} />`, 'home', false],
+    ['L1 inline then attr overrides', `export const a = <Icon {...{ id: "home" }} id="search" />`, 'search', false],
+    ['L2 same-file const', `const p = { id: "menu" }\nexport const a = <Icon {...p} />`, 'menu', false],
+    ['L2 attr then spread overrides', `const p = { id: "settings" }\nexport const a = <Icon id="home" {...p} />`, 'settings', false],
+    ['L2 nested spread', `const b = { id: "delete" }\nconst p = { ...b, x: 1 }\nexport const a = <Icon {...p} />`, 'delete', false],
+    ['L2 spread carries variant', `const p = { id: "home", variant: "sharp" }\nexport const a = <Icon {...p} />`, 'home', false],
+    ['L4 ternary is unresolved', `export const a = <Icon {...(cond ? { id: "home" } : { id: "search" })} />`, undefined, false],
+    ['L5 call is unresolved', `export const a = <Icon {...getProps()} />`, undefined, false],
+    ['L5 unresolved spread after attr makes it non-static', `export const a = <Icon id="home" {...getProps()} />`, null, false],
+    ['L5 attr after unresolved spread overrides', `export const a = <Icon {...getProps()} id="search" />`, 'search', false],
+  ]
+  for (const [label, code, expected, _] of cases) {
+    const ast = parseModule(code, 'a.jsx')
+    const info = analyzeModule(ast)
+    const hits = await matchJsxRules(ast, rules, 'outlined', { file: 'a.jsx', info })
+    assert.deepEqual(
+      hits.map((hit) => [hit.value, hit.variant]),
+      expected === undefined ? [] : [[expected, label.includes('variant') ? 'sharp' : 'outlined']],
+      label,
+    )
+  }
+
+  const files = {
+    '/w/props.js': `export const p = { id: "search" }`,
+    '/w/main.jsx': `import { p } from './props.js'\nexport const a = <Icon {...p} />`,
+  }
+  setModuleInfoResolver(async (file) => {
+    if (files[file]) return analyzeModule(parseModule(files[file], file))
+    return null
+  })
+  const resolver = async (specifier) => (specifier === './props.js' ? '/w/props.js' : null)
+  const ast = parseModule(files['/w/main.jsx'], '/w/main.jsx')
+  const info = analyzeModule(ast)
+  const hits = await matchJsxRules(ast, rules, 'outlined', {
+    file: '/w/main.jsx',
+    info,
+    resolver,
+    loadModuleInfo: async (file) => analyzeModule(parseModule(files[file], file)),
+  })
+  setModuleInfoResolver(null)
+  assert.deepEqual(hits.map((hit) => [hit.value, hit.variant]), [['search', 'outlined']])
 })

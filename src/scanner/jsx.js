@@ -1,7 +1,8 @@
-import { findJsxAttribute, jsxAttributeValue, jsxChildrenText, locOf, walk } from './ast.js'
+import { jsxChildrenText, locOf, walk } from './ast.js'
 import { variantOfRule } from './builder.js'
+import { resolveImportedObject, resolveJsxProps } from './jsx-props.js'
 
-export function matchJsxRules(ast, rules, defaultVariant) {
+export async function matchJsxRules(ast, rules, defaultVariant, context = {}) {
   const hits = []
   const byTag = new Map()
   for (const rule of rules) {
@@ -11,19 +12,37 @@ export function matchJsxRules(ast, rules, defaultVariant) {
   }
   if (byTag.size === 0) return hits
 
+  const info = context.info ?? null
+  const resolver = context.resolver ?? null
+  const loadModuleInfo = context.loadModuleInfo ?? null
+
+  const resolveProps = async (element) => {
+    const scope = info?.scopeOf?.get(element) ?? null
+    const resolveImported =
+      info && resolver && loadModuleInfo
+        ? (name) => resolveImportedObject(info, name, context.file, resolver, loadModuleInfo)
+        : null
+    return resolveJsxProps(element, { info, scope, resolveImported })
+  }
+
+  const elements = []
   walk(ast.program, (node) => {
     if (node.type !== 'JSXElement') return
     const name = node.openingElement.name
     if (name.type !== 'JSXIdentifier' || !byTag.has(name.name)) return
-    const element = node
+    elements.push(node)
+  })
+
+  for (const element of elements) {
+    const name = element.openingElement.name
+    const { props } = await resolveProps(element)
     for (const rule of byTag.get(name.name)) {
       const valuePosition = rule.value
       let value = null
       let nonStatic = false
       if (valuePosition.type === 'attr') {
-        const attr = findJsxAttribute(element, valuePosition.name)
-        if (!attr) continue
-        const result = jsxAttributeValue(attr)
+        const result = props.get(valuePosition.name)
+        if (!result) continue
         value = result.value
         nonStatic = result.nonStatic
       } else {
@@ -36,9 +55,9 @@ export function matchJsxRules(ast, rules, defaultVariant) {
       const variantResult = variantOfRule(rule, {
         defaultVariant,
         attr: (attrName) => {
-          const attr = findJsxAttribute(element, attrName)
-          if (!attr) return null
-          return jsxAttributeValue(attr)
+          const result = props.get(attrName)
+          if (!result) return null
+          return { present: true, value: result.value, nonStatic: result.nonStatic }
         },
       })
       hits.push({
@@ -50,6 +69,6 @@ export function matchJsxRules(ast, rules, defaultVariant) {
         loc: locOf(element),
       })
     }
-  })
+  }
   return hits
 }

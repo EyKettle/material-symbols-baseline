@@ -1,2 +1,8 @@
-export { default } from './plugin.js'
-export { icon } from './icon.js'
+import { icon } from './icon.js'
+
+export { icon }
+
+export default async function fontReducer(options) {
+  const { default: createPlugin } = await import('./plugin.js')
+  return createPlugin(options)
+}

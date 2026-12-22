@@ -279,6 +279,10 @@ export default function fontReducer(userOptions) {
     name: 'material-symbols-baseline:font-reducer',
     enforce: 'pre',
 
+    applyToEnvironment(environment) {
+      return environment.name === 'client'
+    },
+
     configResolved(resolved) {
       config = resolved
       scanRoot = path.resolve(resolved.root, options.root)

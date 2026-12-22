@@ -127,18 +127,23 @@ Known uncovered scenarios: non-literal expressions (variables, function results,
 The plugin applies to the client environment only: SSR builds emit no fonts and server-only icon calls are ignored.
 Importing the package in Node loads only `icon`; the plugin module is loaded when Vite calls the default export.
 
-## Regenerating
+## Regenerating and releasing
+
+`.github/workflows/release.yml` runs daily and on manual dispatch.
+It fetches the three upstream Google Fonts stylesheets, compares their gstatic version numbers with `upstream-versions.json`, and when any version changed regenerates the fonts, icon data and type union with the scripts below, bumps the patch version, runs the tests, commits the result and publishes to npm through trusted publishing.
+When the current package version is not on npm yet, it publishes that version without bumping; when nothing changed, the run stops after the version check.
+To regenerate locally:
 
 ```sh
-pip install fonttools brotli
+pip install -r scripts/requirements.txt
 python3 scripts/fetch-upstream.py /tmp/upstream
 python3 scripts/correct-font.py outlined /tmp/upstream/outlined.woff2 assets/material-symbols-outlined.woff2 assets/icon-glyphs-outlined.json
 python3 scripts/verify-font.py outlined assets/material-symbols-outlined.woff2 assets/icon-glyphs-outlined.json
 python3 scripts/generate-icon-data.py assets src/types/icon-names.d.ts
 ```
 
-Repeat per variant (`rounded`, `sharp`).
-The fetch prints the upstream gstatic version per variant; record it with the release.
+Repeat per variant (`rounded`, `sharp`), then record the printed upstream versions in `upstream-versions.json`.
+The correction script keeps the upstream `head.modified` timestamp, so the same upstream font always produces the same WOFF2 bytes.
 
 ## License
 

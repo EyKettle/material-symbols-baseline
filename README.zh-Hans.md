@@ -127,18 +127,23 @@ CSS 锚点在规则的每个选择器中匹配任意一个与锚点选择器 AST
 插件只作用于 client 环境：SSR 构建不发出字体，服务端独有的图标调用被忽略。
 在 Node 中导入本包只加载 `icon`；插件模块在 Vite 调用默认导出时才加载。
 
-## 重新生成
+## 重新生成与发版
+
+`.github/workflows/release.yml` 每日定时运行并支持手动触发。
+它拉取三个变体的上游 Google Fonts 样式表，将其 gstatic 版本号与 `upstream-versions.json` 比较；任一版本变化时用下列脚本重新生成字体、图标数据与类型联合、递增 patch 版本、运行测试、提交结果，并通过可信发布发布到 npm。
+当前包版本尚未发布到 npm 时直接发布该版本而不递增；没有任何变化时，版本检查后即结束。
+本地重新生成：
 
 ```sh
-pip install fonttools brotli
+pip install -r scripts/requirements.txt
 python3 scripts/fetch-upstream.py /tmp/upstream
 python3 scripts/correct-font.py outlined /tmp/upstream/outlined.woff2 assets/material-symbols-outlined.woff2 assets/icon-glyphs-outlined.json
 python3 scripts/verify-font.py outlined assets/material-symbols-outlined.woff2 assets/icon-glyphs-outlined.json
 python3 scripts/generate-icon-data.py assets src/types/icon-names.d.ts
 ```
 
-每个变体重复一遍（`rounded`、`sharp`）。
-拉取脚本会打印每个变体的上游 gstatic 版本号，随发版记录。
+每个变体重复一遍（`rounded`、`sharp`），再把打印的上游版本号记入 `upstream-versions.json`。
+修正脚本保留上游的 `head.modified` 时间戳，同一上游字体总是生成相同的 WOFF2 字节。
 
 ## 许可证
 

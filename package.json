@@ -1,12 +1,19 @@
 {
   "description": "Material Symbols corrected to align with text baseline and cap height — no container discipline, no CSS compensation.",
   "exports": {
+    ".": {
+      "types": "./src/types/index.d.ts",
+      "browser": "./src/browser.js",
+      "node": "./src/index.js",
+      "default": "./src/index.js"
+    },
     "./outlined.css": "./assets/outlined.css",
-    "./package.json": "./package.json",
     "./rounded.css": "./assets/rounded.css",
-    "./sharp.css": "./assets/sharp.css"
+    "./sharp.css": "./assets/sharp.css",
+    "./package.json": "./package.json"
   },
   "files": [
+    "src",
     "assets",
     "NOTICE"
   ],
@@ -38,5 +45,25 @@
     "*.css"
   ],
   "type": "module",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.29.0",
+    "picomatch": "^4.0.7",
+    "postcss": "^8.5.35",
+    "postcss-selector-parser": "^7.2.1",
+    "postcss-value-parser": "^4.2.0",
+    "tinyglobby": "^0.2.17"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0 || ^7.0.0 || ^8.0.0"
+  },
+  "main": "./src/index.js",
+  "types": "./src/types/index.d.ts",
+  "scripts": {
+    "generate-icon-data": "python3 scripts/generate-icon-data.py assets src/types/icon-names.d.ts",
+    "test": "node --test test/*.test.js"
+  }
 }

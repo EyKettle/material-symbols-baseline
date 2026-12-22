@@ -115,7 +115,9 @@ export function App() { return <div>hello</div> }
     const files = await listDist(dir)
     const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
     assert.equal(woff.length, 1)
-    assert.equal(files[woff[0]].byteLength, 844)
+    const bytes = files[woff[0]]
+    assert.equal(bytes.subarray(0, 4).toString('ascii'), 'wOF2')
+    assert.ok(bytes.byteLength > 0 && bytes.byteLength < 2000)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

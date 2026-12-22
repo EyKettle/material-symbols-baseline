@@ -44,7 +44,9 @@ def rename(font, variant: str) -> None:
 
 
 def correct(src: Path, dst: Path, map_dst: Path, variant: str) -> None:
-    font = TTFont(src)
+    # Keep the upstream head.modified so identical inputs produce identical
+    # WOFF2 bytes; otherwise every run changes the timestamp and checksum.
+    font = TTFont(src, recalcTimestamp=False)
     skip = ligature_components(font) | {".notdef", "CR", "space", "uni00A0", "period"}
 
     for name in font.getGlyphOrder():

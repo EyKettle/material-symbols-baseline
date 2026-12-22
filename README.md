@@ -92,9 +92,10 @@ Scan rules combine an anchor, a value position and a variant source:
 - `s.files(glob, ...rules)` binds rules to a glob relative to `root`.
 
 JSX anchors match a `JSXIdentifier` equal to `tag` with an exact attribute name; values must be JS string literals, static template literals or static text children.
-A JSX attribute spread before the matched attribute does not affect the match; a spread after it is not interpreted, so the attribute value is still taken from the literal.
+A JSX attribute spread resolves statically to an inline object literal, a same-file const object or an imported const object; later attributes and spreads override earlier ones, and other spread expressions are not resolved.
+An unresolved spread before the matched attribute makes the attribute value unresolved.
 CSS anchors match any selector in the rule's selector list that is AST-equal to the anchor selector; property names compare case-insensitively; nested rules resolve their parent selector before matching; `content` takes the string tokens before `/` and decodes CSS escapes, and `none`/`normal` yield empty text without a warning.
-Call anchors follow imports, named re-exports, `export *` and namespace members to the target export through the Vite resolver.
+Call anchors follow imports, named re-exports, `export *`, namespace members, function-local aliases, and computed member calls with a static key to the target export through the Vite resolver.
 
 All references are merged by `(variant, name)`.
 
@@ -121,7 +122,10 @@ Two facts make naive subsetting fail:
 
 The plugin reads `assets/icon-data-<variant>.json` only: a name absent from that table is an unknown icon.
 Warnings are printed through the Vite logger with `file:line:column`, cause and suggestion; each call site warns once per category per session; a per-variant count summary is printed at the end; warnings never fail the build.
-Known uncovered scenarios: non-literal expressions (variables, function results, conditional expressions), non-exact CSS selectors and CSS-in-JS, non-JSX template output, component wrappers or aliases that hide the target tag, computed member calls such as `msb['icon']('home')`, and function-local aliases such as `const g = icon; g('home')`.
+Known uncovered scenarios: non-literal expressions (variables, function results, conditional expressions), unresolved JSX spreads (conditional expressions, function results, parameters), non-exact CSS selectors and CSS-in-JS, non-JSX template output, and component wrappers or aliases that hide the target tag.
+
+The plugin applies to the client environment only: SSR builds emit no fonts and server-only icon calls are ignored.
+Importing the package in Node loads only `icon`; the plugin module is loaded when Vite calls the default export.
 
 ## Regenerating
 

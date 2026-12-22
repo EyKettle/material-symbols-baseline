@@ -1,9 +1,17 @@
 # material-symbols-baseline
 
+[![npm version][version-badge]][npm] [![npm downloads][downloads-badge]][npm] [![license][license-badge]][license]
+
 English | [中文](README.zh-Hans.md)
 
 Material Symbols corrected to align with text baseline and cap height.
 No container discipline, no CSS compensation.
+
+[version-badge]: https://img.shields.io/npm/v/material-symbols-baseline.svg
+[downloads-badge]: https://img.shields.io/npm/dm/material-symbols-baseline.svg
+[license-badge]: https://img.shields.io/npm/l/material-symbols-baseline.svg
+[npm]: https://www.npmjs.com/package/material-symbols-baseline
+[license]: ./LICENSE
 
 ## The problem
 

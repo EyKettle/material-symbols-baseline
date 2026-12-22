@@ -1,9 +1,17 @@
 # material-symbols-baseline
 
+[![npm version][version-badge]][npm] [![npm downloads][downloads-badge]][npm] [![license][license-badge]][license]
+
 [English](README.md) | 中文
 
 把 Material Symbols 修正到与文本基线和 cap 高对齐。
 不需要容器纪律，不需要 CSS 补偿。
+
+[version-badge]: https://img.shields.io/npm/v/material-symbols-baseline.svg
+[downloads-badge]: https://img.shields.io/npm/dm/material-symbols-baseline.svg
+[license-badge]: https://img.shields.io/npm/l/material-symbols-baseline.svg
+[npm]: https://www.npmjs.com/package/material-symbols-baseline
+[license]: ./LICENSE
 
 ## 问题
 

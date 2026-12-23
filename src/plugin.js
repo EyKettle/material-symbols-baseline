@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import valueParser from 'postcss-value-parser'
 import {
-  CSS_ENTRY_BY_FILE,
   PACKAGE_DIR,
   PACKAGE_NAME,
   VARIANTS,
@@ -19,27 +19,26 @@ import {
   resolveGlobFiles,
   scanFile,
 } from './scanner/index.js'
-import {
-  parseCss,
-  parseCssImport,
-  replaceCssPlaceholderUrl,
-  rewriteCssFontUrl,
-  wrapCssNodes,
-} from './scanner/css.js'
+import { parseCss } from './scanner/css.js'
+import { parseRequestId, stripQuery } from './scanner/request-id.js'
+import { clearRealPathCache, isWithinDir, relativePath, sameFile, toPosixPath } from './paths.js'
 import {
   clearModuleInfoCache,
   invalidateModuleInfo,
 } from './scanner/resolution.js'
 
-const CSS_EXTENSIONS = /\.(?:css|pcss|postcss)$/i
+const CSS_REQUEST_RE = /\.(?:css|less|sass|scss|styl|stylus|pcss|postcss|sss)(?:$|\?)/i
+const SPECIAL_QUERY_RE = /[?&](?:worker|sharedworker|raw|url)\b/
+const COMMONJS_PROXY_RE = /[?&]commonjs-proxy\b/
 const JS_EXTENSIONS = /\.(?:[cm]?[jt]sx?)$/i
+const NODE_MODULES_RE = /(?:^|\/)node_modules\//
 const PLACEHOLDER_PREFIX = '@msb-font/'
 const BUILD_PLACEHOLDER_ORIGIN = 'https://material-symbols-baseline.invalid'
 const DEV_ROUTE = /\/@msb-font\/material-symbols-(outlined|rounded|sharp)\.woff2(?:\?.*)?$/
-
-function cleanId(id) {
-  return id.split('?')[0]
-}
+const VITE_ASSET_RE = /^__VITE_ASSET__([\w$-]+?)(?:_[a-f\d]{24})?__(?:\$_.*?__)?$/
+const VARIANT_BY_FAMILY = new Map(
+  VARIANTS.map((variant) => [`material symbols baseline ${variant}`, variant]),
+)
 
 function isExternalId(id) {
   if (!id || id.startsWith('\0')) return true
@@ -56,50 +55,66 @@ function fontUrlFor(base, fileName, fromDir) {
   return `${normalized}${fileName}`
 }
 
-function cssFontUrl(config, variant) {
-  if (config.command === 'serve') {
-    const base = config.base === './' ? '/' : config.base
-    const prefix = base.endsWith('/') ? base : `${base}/`
-    return `${prefix}@msb-font/${fontFileName(variant)}`
-  }
+function devFontUrl(config, variant) {
+  const base = config.base === './' ? '/' : config.base
+  const prefix = base.endsWith('/') ? base : `${base}/`
+  return `${prefix}@msb-font/${fontFileName(variant)}`
+}
+
+function buildFontToken(variant) {
   return `${BUILD_PLACEHOLDER_ORIGIN}/${PLACEHOLDER_PREFIX}${fontFileName(variant)}`
 }
 
-async function inlinePackageCssImports(ctx, code, importer, importedVariants, config) {
+function fontFamilyName(value) {
+  const parsed = valueParser(value)
+  const parts = []
+  for (const node of parsed.nodes) {
+    if (node.type === 'string' || node.type === 'word') parts.push(node.value)
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function rewriteFontFaces(code, { config, importedVariants, staleRefIds, onVariantImported }) {
   let root
   try {
     root = parseCss(code)
   } catch {
     return null
   }
-  const atRules = []
-  root.walkAtRules(/^import$/i, (atRule) => {
-    atRules.push(atRule)
-  })
-  if (atRules.length === 0) return null
   let changed = false
-  for (const atRule of atRules) {
-    const parsed = parseCssImport(atRule.params)
-    if (!parsed) continue
-    let resolved
-    try {
-      resolved = await ctx.resolve(parsed.specifier, importer)
-    } catch {
-      resolved = null
+  root.walkAtRules(/^font-face$/i, (atRule) => {
+    let variant = null
+    atRule.walkDecls(/^font-family$/i, (decl) => {
+      if (variant === null) variant = VARIANT_BY_FAMILY.get(fontFamilyName(decl.value)) ?? null
+    })
+    if (!variant) return
+    atRule.walkDecls(/^src$/i, (decl) => {
+      const parsed = valueParser(decl.value)
+      let declChanged = false
+      parsed.walk((node) => {
+        if (node.type !== 'function' || node.value.toLowerCase() !== 'url') return
+        const raw = node.nodes.map((child) => child.value).join('').trim()
+        let replacement
+        if (config.command === 'serve') {
+          replacement = devFontUrl(config, variant)
+        } else {
+          const assetMatch = raw.match(VITE_ASSET_RE)
+          if (assetMatch) staleRefIds.add(assetMatch[1])
+          replacement = buildFontToken(variant)
+        }
+        node.nodes = [{ type: 'string', quote: '"', value: replacement }]
+        declChanged = true
+      })
+      if (declChanged) {
+        decl.value = parsed.toString()
+        changed = true
+      }
+    })
+    if (!importedVariants.has(variant)) {
+      importedVariants.add(variant)
+      onVariantImported?.(variant)
     }
-    const file = resolved && CSS_ENTRY_BY_FILE.has(cleanId(resolved.id)) ? cleanId(resolved.id) : null
-    if (!file) continue
-    const variant = CSS_ENTRY_BY_FILE.get(file)
-    importedVariants.add(variant)
-    const source = await readFile(file, 'utf8')
-    const rewritten = rewriteCssFontUrl(source, fontFileName(variant), cssFontUrl(config, variant))
-    const nodes = wrapCssNodes(parseCss(rewritten).nodes, parsed)
-    for (const node of nodes) {
-      atRule.parent.insertBefore(atRule, node)
-    }
-    atRule.remove()
-    changed = true
-  }
+  })
   return changed ? root.toString() : null
 }
 
@@ -117,7 +132,9 @@ export default function fontReducer(userOptions) {
   const configHitsByFile = new Map()
   const probeHitsByFile = new Map()
   const importedVariants = new Set()
+  const staleRefIds = new Set()
   let devTimer = null
+  let devServer = null
 
   function inUseVariants() {
     return new Set([...importedVariants, ...options.variants])
@@ -245,10 +262,23 @@ export default function fontReducer(userOptions) {
     devTimer.unref?.()
   }
 
-  let devServer = null
-
   function resolveWithServer(server, specifier, importer) {
-    return server.environments.client.pluginContainer.resolveId(specifier, importer)
+    return server.environments.client.pluginContainer.resolveId(specifier, importer).then((resolved) => {
+      if (!resolved?.id) return resolved
+      const metadata = server.environments.client.depsOptimizer?.metadata
+      if (!metadata) return resolved
+      const cleanPath = toPosixPath(stripQuery(resolved.id))
+      const deps = [
+        ...Object.values(metadata.optimized ?? {}),
+        ...Object.values(metadata.discovered ?? {}),
+      ]
+      for (const dep of deps) {
+        if (dep?.src && dep.file && toPosixPath(dep.file) === cleanPath) {
+          return { ...resolved, id: dep.src }
+        }
+      }
+      return resolved
+    })
   }
 
   function resolveSpecifier(context, specifier, importer) {
@@ -256,9 +286,16 @@ export default function fontReducer(userOptions) {
     return context.resolve(specifier, importer)
   }
 
+  function deleteHitsByFile(map, file) {
+    for (const key of [...map.keys()]) {
+      if (sameFile(stripQuery(key), file)) map.delete(key)
+    }
+  }
+
   async function scanAndRecord(file, resolver, devMode) {
+    const posixFile = toPosixPath(file)
     const hits = await scanFile({
-      file,
+      file: posixFile,
       entries,
       root: scanRoot,
       defaultVariant: options.defaultVariant,
@@ -271,11 +308,19 @@ export default function fontReducer(userOptions) {
         )
       },
     })
-    configHitsByFile.set(file, hits)
+    configHitsByFile.set(posixFile, hits)
     if (devMode) scheduleDevFlush()
   }
 
-  return {
+  function reportParseError(failedFile, error) {
+    diagnostics.warn(
+      'parse-error',
+      `failed to parse ${failedFile}: ${error?.message ?? String(error)}`,
+      { file: failedFile, line: 1, column: 1 },
+    )
+  }
+
+  const prePlugin = {
     name: 'material-symbols-baseline:font-reducer',
     enforce: 'pre',
 
@@ -285,7 +330,7 @@ export default function fontReducer(userOptions) {
 
     configResolved(resolved) {
       config = resolved
-      scanRoot = path.resolve(resolved.root, options.root)
+      scanRoot = toPosixPath(path.resolve(resolved.root, options.root))
       diagnostics = createDiagnostics({
         logger: resolved.logger,
         logLevel: options.logLevel,
@@ -300,6 +345,9 @@ export default function fontReducer(userOptions) {
     },
 
     async buildStart() {
+      if (config?.command === 'build') staleRefIds.clear()
+      clearModuleInfoCache()
+      clearRealPathCache()
       if (!scanEnabled) return
       const files = await resolveGlobFiles(entries, scanRoot)
       const resolver = (specifier, importer) => this.resolve(specifier, importer)
@@ -309,35 +357,22 @@ export default function fontReducer(userOptions) {
     },
 
     async transform(code, rawId) {
-      const id = cleanId(rawId)
-      if (CSS_EXTENSIONS.test(id) && CSS_ENTRY_BY_FILE.has(id)) {
-        const variant = CSS_ENTRY_BY_FILE.get(id)
-        importedVariants.add(variant)
-        return { code: rewriteCssFontUrl(code, fontFileName(variant), cssFontUrl(config, variant)), map: null }
-      }
-      if (CSS_EXTENSIONS.test(id)) {
-        const rewritten = await inlinePackageCssImports(this, code, id, importedVariants, config)
-        if (rewritten !== null) return { code: rewritten, map: null }
-        return null
-      }
-      if (!JS_EXTENSIONS.test(id)) return null
-      if (isExternalId(rawId) || id.includes('/node_modules/')) return null
-      if (id.startsWith(`${PACKAGE_DIR}${path.sep}`)) return null
+      if (isExternalId(rawId)) return null
+      const request = parseRequestId(rawId)
+      if (!JS_EXTENSIONS.test(request.ext)) return null
+      const posixFile = toPosixPath(request.file)
+      if (NODE_MODULES_RE.test(posixFile)) return null
+      if (isWithinDir(request.file, PACKAGE_DIR)) return null
       const hits = await probeFile({
-        file: id,
+        file: request.file,
+        ext: request.ext,
         code,
         defaultVariant: options.defaultVariant,
         resolver: (specifier, importer) => resolveSpecifier(this, specifier, importer),
-        onParseError: (failedFile, error) => {
-          diagnostics.warn(
-            'parse-error',
-            `failed to parse ${failedFile}: ${error?.message ?? String(error)}`,
-            { file: failedFile, line: 1, column: 1 },
-          )
-        },
+        onParseError: reportParseError,
       })
-      probeHitsByFile.set(id, hits)
-      if (config.command === 'serve') scheduleDevFlush()
+      probeHitsByFile.set(rawId, hits)
+      if (config?.command === 'serve') scheduleDevFlush()
       return null
     },
 
@@ -367,106 +402,159 @@ export default function fontReducer(userOptions) {
           .catch((error) => {
             diagnostics.warn('scan-error', `failed to scan configured files: ${error?.message ?? String(error)}`, null)
           })
-
-        const handle = async (file, removed) => {
-          const resolved = path.resolve(file)
-          const relative = path.relative(scanRoot, resolved).split(path.sep).join('/')
-          if (!entries.some((entry) => entry.matcher(relative))) return
-          invalidateModuleInfo(resolved)
-          if (removed) {
-            configHitsByFile.delete(resolved)
-            scheduleDevFlush()
-            return
-          }
-          await scanAndRecord(resolved, resolver, true)
-        }
-        const safeHandle = (file, removed) => {
-          handle(file, removed).catch((error) => {
-            diagnostics.warn('scan-error', `failed to rescan ${file}: ${error?.message ?? String(error)}`, null)
-          })
-        }
-        server.watcher.on('add', (file) => safeHandle(file, false))
-        server.watcher.on('change', (file) => safeHandle(file, false))
-        server.watcher.on('unlink', (file) => safeHandle(file, true))
       }
+
+      const handle = async (file, removed) => {
+        clearRealPathCache()
+        const resolved = toPosixPath(path.resolve(file))
+        invalidateModuleInfo(resolved)
+        if (removed) {
+          probeHitsByFile.delete(resolved)
+          deleteHitsByFile(probeHitsByFile, resolved)
+          scheduleDevFlush()
+          if (scanEnabled) {
+            const relative = relativePath(scanRoot, resolved)
+            if (entries.some((entry) => entry.matcher(relative))) {
+              configHitsByFile.delete(resolved)
+              deleteHitsByFile(configHitsByFile, resolved)
+            }
+          }
+          return
+        }
+        if (!scanEnabled) return
+        const relative = relativePath(scanRoot, resolved)
+        if (!entries.some((entry) => entry.matcher(relative))) return
+        await scanAndRecord(resolved, resolver, true)
+      }
+      const safeHandle = (file, removed) => {
+        handle(file, removed).catch((error) => {
+          diagnostics.warn('scan-error', `failed to rescan ${file}: ${error?.message ?? String(error)}`, null)
+        })
+      }
+      server.watcher?.on('add', (file) => safeHandle(file, false))
+      server.watcher?.on('change', (file) => safeHandle(file, false))
+      server.watcher?.on('unlink', (file) => safeHandle(file, true))
 
       server.httpServer?.on('close', () => {
         if (devTimer) clearTimeout(devTimer)
         clearModuleInfoCache()
+        clearRealPathCache()
       })
     },
 
-    async generateBundle(_outputOptions, bundle) {
-      const inUse = inUseVariants()
-      const allHits = []
-      for (const list of configHitsByFile.values()) allHits.push(...list)
-      for (const list of probeHitsByFile.values()) allHits.push(...list)
-      const counts = new Map()
-      const fallbacks = new Map()
-      for (const variant of VARIANTS) {
-        counts.set(variant, new Set())
-        fallbacks.set(variant, 0)
-      }
-      await classifyHits(allHits, inUse, (event) => {
-        if (event.kind === 'not-in-use') {
-          diagnostics.warn('variant-not-in-use', variantNotInUseMessage(event.variant), hitLoc(event.hit))
-          return
+    generateBundle: {
+      order: 'post',
+      async handler(_outputOptions, bundle) {
+        const inUse = inUseVariants()
+        const allHits = []
+        for (const list of configHitsByFile.values()) allHits.push(...list)
+        for (const list of probeHitsByFile.values()) allHits.push(...list)
+        const counts = new Map()
+        const fallbacks = new Map()
+        for (const variant of VARIANTS) {
+          counts.set(variant, new Set())
+          fallbacks.set(variant, 0)
         }
-        counts.get(event.variant).add(event.name)
-        if (event.fallback) fallbacks.set(event.variant, fallbacks.get(event.variant) + 1)
-      })
+        await classifyHits(allHits, inUse, (event) => {
+          if (event.kind === 'not-in-use') {
+            diagnostics.warn('variant-not-in-use', variantNotInUseMessage(event.variant), hitLoc(event.hit))
+            return
+          }
+          counts.get(event.variant).add(event.name)
+          if (event.fallback) fallbacks.set(event.variant, fallbacks.get(event.variant) + 1)
+        })
 
-      const emitted = new Map()
-      for (const variant of VARIANTS) {
-        if (!inUse.has(variant)) continue
-        const names = [...counts.get(variant)]
-        const [fontBytes, iconData] = await Promise.all([
-          readFile(fontPath(variant)),
-          loadIconData(variant),
-        ])
-        const source = await subsetFont(fontBytes, iconData, names)
-        if (importedVariants.has(variant)) {
-          const referenceId = this.emitFile({
-            type: 'asset',
-            name: fontFileName(variant),
-            source,
-          })
-          emitted.set(variant, this.getFileName(referenceId))
-        } else {
-          const fileName = `assets/${fontFileName(variant)}`
-          this.emitFile({ type: 'asset', fileName, source })
-          emitted.set(variant, fileName)
+        for (const refId of staleRefIds) {
+          const fileName = this.getFileName(refId)
+          if (fileName && bundle[fileName]) delete bundle[fileName]
         }
-      }
 
-      const replace = (text, fromDir) => {
-        return replaceCssPlaceholderUrl(text, PLACEHOLDER_PREFIX, (raw) => {
+        const emitted = new Map()
+        for (const variant of VARIANTS) {
+          if (!inUse.has(variant)) continue
+          const names = [...counts.get(variant)]
+          const [fontBytes, iconData] = await Promise.all([
+            readFile(fontPath(variant)),
+            loadIconData(variant),
+          ])
+          const source = await subsetFont(fontBytes, iconData, names)
+          if (importedVariants.has(variant)) {
+            const referenceId = this.emitFile({
+              type: 'asset',
+              name: fontFileName(variant),
+              source,
+            })
+            emitted.set(variant, this.getFileName(referenceId))
+          } else {
+            const fileName = `assets/${fontFileName(variant)}`
+            this.emitFile({ type: 'asset', fileName, source })
+            emitted.set(variant, fileName)
+          }
+        }
+
+        const replaceTokens = (text, fromDir) => {
+          let out = text
           for (const [variant, fileName] of emitted) {
-            if (raw.endsWith(fontFileName(variant))) {
-              return fontUrlFor(config.base, fileName, fromDir)
+            const token = buildFontToken(variant)
+            if (!out.includes(token)) continue
+            out = out.split(token).join(fontUrlFor(config.base, fileName, fromDir))
+          }
+          return out
+        }
+
+        for (const output of Object.values(bundle)) {
+          const fromDir = path.posix.dirname(output.fileName)
+          if (output.type === 'chunk') {
+            if (typeof output.code === 'string' && output.code.includes(PLACEHOLDER_PREFIX)) {
+              output.code = replaceTokens(output.code, fromDir)
+            }
+          } else if (output.type === 'asset') {
+            if (typeof output.source === 'string') {
+              if (output.source.includes(PLACEHOLDER_PREFIX)) {
+                output.source = replaceTokens(output.source, fromDir)
+              }
+            } else if (output.source && /\.(?:css|html?|js|mjs|cjs)$/i.test(output.fileName)) {
+              const text = Buffer.from(output.source).toString('utf8')
+              if (text.includes(PLACEHOLDER_PREFIX)) {
+                output.source = replaceTokens(text, fromDir)
+              }
             }
           }
-          return raw
-        })
-      }
-
-      for (const [key, output] of Object.entries(bundle)) {
-        if (output.type === 'asset' && key.endsWith('.css')) {
-          const text = typeof output.source === 'string' ? output.source : Buffer.from(output.source).toString('utf8')
-          if (text.includes(PLACEHOLDER_PREFIX)) {
-            output.source = replace(text, path.posix.dirname(output.fileName))
-          }
-        } else if (output.type === 'chunk' && typeof output.code === 'string' && output.code.includes(PLACEHOLDER_PREFIX)) {
-          output.code = replace(output.code, path.posix.dirname(output.fileName))
         }
-      }
 
-      for (const variant of VARIANTS) {
-        if (!inUse.has(variant)) continue
-        diagnostics.info(
-          `variant "${variant}": ${counts.get(variant).size} icon(s), ${fallbacks.get(variant)} fallback count(s).`,
-        )
-      }
+        for (const variant of VARIANTS) {
+          if (!inUse.has(variant)) continue
+          diagnostics.info(
+            `variant "${variant}": ${counts.get(variant).size} icon(s), ${fallbacks.get(variant)} fallback count(s).`,
+          )
+        }
+      },
     },
   }
+
+  const cssPlugin = {
+    name: 'material-symbols-baseline:font-reducer-css',
+
+    applyToEnvironment(environment) {
+      return environment.name === 'client'
+    },
+
+    async transform(code, rawId) {
+      if (config === null) return null
+      if (!CSS_REQUEST_RE.test(rawId)) return null
+      if (COMMONJS_PROXY_RE.test(rawId) || SPECIAL_QUERY_RE.test(rawId)) return null
+      const rewritten = rewriteFontFaces(code, {
+        config,
+        importedVariants,
+        staleRefIds,
+        onVariantImported: () => {
+          if (config.command === 'serve') scheduleDevFlush()
+        },
+      })
+      if (rewritten === null) return null
+      return { code: rewritten, map: null }
+    },
+  }
+
+  return [prePlugin, cssPlugin]
 }

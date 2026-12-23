@@ -9,12 +9,13 @@ import { matchCssRules, parseCss } from './css.js'
 import { matchCallRules } from './call.js'
 import { loadModuleInfo } from './resolution.js'
 import { PACKAGE_NAME } from '../constants.js'
+import { relativePath, toPosixPath } from '../paths.js'
 
 const JS_EXTENSIONS = /\.(?:[cm]?[jt]sx?)$/i
 const CSS_EXTENSIONS = /\.(?:css|pcss|postcss)$/i
 
 function relativeTo(root, file) {
-  return path.relative(root, file).split(path.sep).join('/')
+  return relativePath(root, file)
 }
 
 export function compileMatchers(entries) {
@@ -28,7 +29,7 @@ export async function resolveGlobFiles(entries, root) {
   const files = new Set()
   for (const entry of entries) {
     const matched = await glob([entry.glob], { cwd: root, absolute: true, dot: false })
-    for (const file of matched) files.add(path.resolve(file))
+    for (const file of matched) files.add(toPosixPath(path.resolve(file)))
   }
   return [...files]
 }
@@ -55,7 +56,7 @@ export async function scanFile({ file, code, entries, root, defaultVariant, reso
       return []
     }
     hits.push(...matchCssRules(rootNode, cssRules, defaultVariant))
-    return hits.map((hit) => ({ ...hit, file }))
+    return hits.map((hit) => ({ ...hit, file: toPosixPath(file) }))
   }
 
   if (!JS_EXTENSIONS.test(file)) return []
@@ -90,7 +91,7 @@ export async function scanFile({ file, code, entries, root, defaultVariant, reso
       })),
     )
   }
-  return hits.map((hit) => ({ ...hit, file }))
+  return hits.map((hit) => ({ ...hit, file: toPosixPath(file) }))
 }
 
 const PROBE_RULE = {
@@ -99,16 +100,17 @@ const PROBE_RULE = {
   variantSource: null,
 }
 
-export async function probeFile({ file, code, resolver, defaultVariant, onParseError }) {
-  if (!JS_EXTENSIONS.test(file)) return []
+export async function probeFile({ file, ext, code, resolver, defaultVariant, onParseError }) {
+  const effectiveExt = ext ?? path.extname(file).toLowerCase()
+  if (!JS_EXTENSIONS.test(effectiveExt)) return []
   let ast
   try {
-    ast = parseModule(code, file)
+    ast = parseModule(code, file, effectiveExt)
   } catch (error) {
     onParseError?.(file, error)
     return []
   }
   const info = analyzeModule(ast)
   const hits = await matchCallRules(ast, [PROBE_RULE], defaultVariant, { file, info, resolver })
-  return hits.map((hit) => ({ ...hit, file }))
+  return hits.map((hit) => ({ ...hit, file: toPosixPath(file) }))
 }

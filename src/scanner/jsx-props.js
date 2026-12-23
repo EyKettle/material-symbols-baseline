@@ -1,5 +1,6 @@
-import { staticString } from './ast.js'
-import { lookupObject } from './module-info.js'
+import { staticString, unwrapExpression } from './ast.js'
+import { isLocallyDeclared, lookupObject } from './module-info.js'
+import { resolveSpecifier } from './resolution.js'
 
 /**
  * Resolve the effective JSX attribute map of an element for static analysis.
@@ -13,9 +14,10 @@ import { lookupObject } from './module-info.js'
  * Anything else (call results, parameters, conditional expressions) yields an
  * unresolved spread.
  *
- * `resolveImported(name)` may return an ObjectExpression for an imported
- * binding (L3), or null. Returns { props, spreads } where props maps attribute
- * name -> { value, nonStatic } and spreads lists unresolved spread attributes.
+ * `resolveImported(name)` may return `{ node, info, scope, file, resolveImported }`
+ * for an imported binding (L3), or null. Returns { props, spreads } where props
+ * maps attribute name -> { value, nonStatic } and spreads lists unresolved
+ * spread attributes.
  */
 export async function resolveJsxProps(element, context) {
   const props = new Map()
@@ -55,19 +57,52 @@ function jsxAttributeResult(attr) {
   return { value: null, nonStatic: true }
 }
 
-async function resolveSpread(argument, context, seen) {
-  if (!argument) return null
-  if (argument.type === 'ObjectExpression') {
-    return objectProps(argument, context, seen)
+const scopeIds = new WeakMap()
+let nextScopeId = 0
+
+function scopeKey(scope) {
+  if (!scope) return 0
+  let id = scopeIds.get(scope)
+  if (id === undefined) {
+    nextScopeId += 1
+    id = nextScopeId
+    scopeIds.set(scope, id)
   }
-  if (argument.type === 'Identifier') {
-    if (seen.has(argument.name)) return null
-    seen.add(argument.name)
+  return id
+}
+
+function spreadKey(context, name) {
+  const scope = context.scope ?? context.info?.moduleScope ?? null
+  return `${scopeKey(scope)}:${context.file ?? ''}#${name}`
+}
+
+async function resolveSpread(argument, context, seen) {
+  const unwrapped = unwrapExpression(argument)
+  if (!unwrapped) return null
+  if (unwrapped.type === 'ObjectExpression') {
+    return objectProps(unwrapped, context, seen)
+  }
+  if (unwrapped.type === 'Identifier') {
+    const key = spreadKey(context, unwrapped.name)
+    if (seen.has(key)) return null
+    const nextSeen = new Set(seen)
+    nextSeen.add(key)
     const info = context.info
-    const local = info ? lookupObject(info, argument.name, context.scope ?? null) : null
-    if (local) return objectProps(local, context, seen)
-    const imported = context.resolveImported ? await context.resolveImported(argument.name) : null
-    if (imported) return objectProps(imported, context, seen)
+    const local = info ? lookupObject(info, unwrapped.name, context.scope ?? null) : null
+    if (local) return objectProps(local.value, { ...context, scope: local.scope }, nextSeen)
+    if (info && isLocallyDeclared(info, unwrapped.name, context.scope ?? null)) return null
+    const imported = context.resolveImported ? await context.resolveImported(unwrapped.name) : null
+    if (imported) {
+      const definingContext = {
+        info: imported.info,
+        scope: imported.scope ?? imported.info.moduleScope,
+        file: imported.file,
+        resolver: context.resolver,
+        loadModuleInfo: context.loadModuleInfo,
+        resolveImported: imported.resolveImported ?? null,
+      }
+      return objectProps(imported.node, definingContext, nextSeen)
+    }
   }
   return null
 }
@@ -96,25 +131,72 @@ async function objectProps(node, context, seen) {
 
 /**
  * Resolve an imported binding to the object expression it names in the
- * imported module, or null when it is not a constant object.
+ * imported module, or null when it is not a constant object. Follows local
+ * definitions, named re-exports, `export *` and default exports through the
+ * resolver, returning the defining module's evaluation context.
  */
-export async function resolveImportedObject(info, name, file, resolver, loadModuleInfo) {
+export async function resolveImportedObject(info, name, file, resolver, loadModuleInfo, visited = new Set()) {
   const binding = info?.imports?.get?.(name)
   if (!binding) return null
-  const resolved = await resolver(binding.source, file)
-  if (!resolved) return null
-  const importedFile = typeof resolved === 'string' ? resolved : resolved.id
-  if (!importedFile) return null
-  const importedInfo = await loadModuleInfo(importedFile)
+  const resolved = await resolveSpecifier(resolver, binding.source, file)
+  if (resolved.state !== 'resolved') return null
+  return resolveExportObject(resolved.file, binding.imported, resolver, loadModuleInfo, visited)
+}
+
+async function resolveExportObject(file, exportName, resolver, loadModuleInfo, visited) {
+  const key = `${file}#${exportName}`
+  if (visited.has(key)) return null
+  const nextVisited = new Set(visited)
+  nextVisited.add(key)
+  const importedInfo = await loadModuleInfo(file)
   if (!importedInfo) return null
-  const exported = binding.imported
-  if (exported === 'default') return importedInfo.defaultObject ?? null
-  const entry = importedInfo.exports?.get?.(exported)
-  if (entry?.type === 'local') {
-    return lookupObject(importedInfo, entry.local, importedInfo.moduleScope)
+
+  const makeContext = (definingFile, definingInfo, scope = definingInfo.moduleScope) => ({
+    node: null,
+    info: definingInfo,
+    scope,
+    file: definingFile,
+    resolveImported: (localName) =>
+      resolveImportedObject(definingInfo, localName, definingFile, resolver, loadModuleInfo, nextVisited),
+  })
+
+  if (exportName === 'default' && importedInfo.defaultObject) {
+    const ctx = makeContext(file, importedInfo)
+    return { ...ctx, node: importedInfo.defaultObject }
   }
-  if (entry?.type === 'definition') {
-    return lookupObject(importedInfo, exported, importedInfo.moduleScope)
+  const entry = importedInfo.exports?.get?.(exportName)
+  if (entry) {
+    if (entry.type === 'local') {
+      const local = lookupObject(importedInfo, entry.local, importedInfo.moduleScope)
+      if (local) return { ...makeContext(file, importedInfo, local.scope), node: local.value }
+      const localImport = importedInfo.imports?.get?.(entry.local)
+      if (localImport) {
+        const resolved = await resolveSpecifier(resolver, localImport.source, file)
+        if (resolved.state === 'resolved') {
+          return resolveExportObject(resolved.file, localImport.imported, resolver, loadModuleInfo, nextVisited)
+        }
+      }
+      return null
+    }
+    if (entry.type === 'definition') {
+      const local = lookupObject(importedInfo, exportName, importedInfo.moduleScope)
+      if (local) return { ...makeContext(file, importedInfo, local.scope), node: local.value }
+      return null
+    }
+    if (entry.type === 'reexport') {
+      const resolved = await resolveSpecifier(resolver, entry.source, file)
+      if (resolved.state === 'resolved') {
+        return resolveExportObject(resolved.file, entry.imported, resolver, loadModuleInfo, nextVisited)
+      }
+      return null
+    }
+    if (entry.type === 'namespace') return null
+  }
+  for (const source of importedInfo.stars ?? []) {
+    const resolved = await resolveSpecifier(resolver, source, file)
+    if (resolved.state !== 'resolved') continue
+    const found = await resolveExportObject(resolved.file, exportName, resolver, loadModuleInfo, nextVisited)
+    if (found) return found
   }
   return null
 }

@@ -22,7 +22,14 @@ export async function matchJsxRules(ast, rules, defaultVariant, context = {}) {
       info && resolver && loadModuleInfo
         ? (name) => resolveImportedObject(info, name, context.file, resolver, loadModuleInfo)
         : null
-    return resolveJsxProps(element, { info, scope, resolveImported })
+    return resolveJsxProps(element, {
+      info,
+      scope,
+      file: context.file,
+      resolver,
+      loadModuleInfo,
+      resolveImported,
+    })
   }
 
   const elements = []

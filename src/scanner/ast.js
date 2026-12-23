@@ -1,9 +1,8 @@
 import path from 'node:path'
 import { parse } from '@babel/parser'
 
-export function parseModule(code, file) {
-  const ext = path.extname(file).toLowerCase()
-  const plugins = []
+export function parseModule(code, file, ext = path.extname(file).toLowerCase()) {
+  const plugins = ['decorators-legacy']
   if (ext === '.ts' || ext === '.mts' || ext === '.cts') plugins.push('typescript')
   else if (ext === '.tsx') plugins.push('typescript', 'jsx')
   else plugins.push('jsx')
@@ -25,20 +24,29 @@ export function walk(node, visit) {
   }
 }
 
-export function staticString(node) {
-  if (!node) return null
-  if (node.type === 'StringLiteral') return node.value
-  if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis.length === 1) {
-    return node.quasis[0].value.cooked ?? node.quasis[0].value.raw
+const UNWRAP_TYPES = new Set([
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+  'TSNonNullExpression',
+  'TSTypeAssertion',
+  'TSInstantiationExpression',
+  'ParenthesizedExpression',
+])
+
+export function unwrapExpression(node) {
+  let current = node
+  while (current && UNWRAP_TYPES.has(current.type)) {
+    current = current.expression
   }
-  if (
-    node.type === 'TSAsExpression' ||
-    node.type === 'TSSatisfiesExpression' ||
-    node.type === 'TSNonNullExpression' ||
-    node.type === 'TSTypeAssertion' ||
-    node.type === 'ParenthesizedExpression'
-  ) {
-    return staticString(node.expression)
+  return current
+}
+
+export function staticString(node) {
+  const unwrapped = unwrapExpression(node)
+  if (!unwrapped) return null
+  if (unwrapped.type === 'StringLiteral') return unwrapped.value
+  if (unwrapped.type === 'TemplateLiteral' && unwrapped.expressions.length === 0 && unwrapped.quasis.length === 1) {
+    return unwrapped.quasis[0].value.cooked ?? unwrapped.quasis[0].value.raw
   }
   return null
 }
@@ -86,25 +94,4 @@ export function jsxChildrenText(children) {
     }
   }
   return { text: text.trim(), nonStatic }
-}
-
-export function jsxAttributeValue(attr) {
-  if (!attr || attr.type !== 'JSXAttribute') return { present: false }
-  if (attr.value === null) return { present: true, nonStatic: true, value: null }
-  if (attr.value.type === 'StringLiteral') return { present: true, nonStatic: false, value: attr.value.value }
-  if (attr.value.type === 'JSXExpressionContainer') {
-    const value = staticString(attr.value.expression)
-    if (value === null) return { present: true, nonStatic: true, value: null }
-    return { present: true, nonStatic: false, value }
-  }
-  return { present: true, nonStatic: true, value: null }
-}
-
-export function findJsxAttribute(element, name) {
-  for (const attr of element.openingElement.attributes) {
-    if (attr.type === 'JSXAttribute' && attr.name.type === 'JSXIdentifier' && attr.name.name === name) {
-      return attr
-    }
-  }
-  return null
 }

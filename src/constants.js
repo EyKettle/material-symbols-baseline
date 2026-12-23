@@ -1,18 +1,12 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { toPosixPath } from './paths.js'
 
 export const PACKAGE_NAME = 'material-symbols-baseline'
 export const VARIANTS = ['outlined', 'rounded', 'sharp']
 export const DEFAULT_VARIANT = 'outlined'
 
-export const PACKAGE_DIR = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
-
-export const CSS_ENTRY_BY_FILE = new Map(
-  VARIANTS.map((variant) => [
-    fileURLToPath(new URL(`../assets/${variant}.css`, import.meta.url)),
-    variant,
-  ]),
-)
+export const PACKAGE_DIR = toPosixPath(path.resolve(fileURLToPath(new URL('..', import.meta.url))))
 
 export function fontFileName(variant) {
   return `material-symbols-${variant}.woff2`

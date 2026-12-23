@@ -1,7 +1,8 @@
-import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { parseModule } from './ast.js'
-import { analyzeModule, lookupAlias, lookupConst } from './module-info.js'
+import { analyzeModule, isLocallyDeclared, lookupAlias } from './module-info.js'
+import { sameFile, toPosixPath } from '../paths.js'
 
 const infoCache = new Map()
 
@@ -27,7 +28,9 @@ export async function loadModuleInfo(file) {
     })()
     infoCache.set(file, promise)
   }
-  return infoCache.get(file)
+  const info = await infoCache.get(file)
+  if (!info) infoCache.delete(file)
+  return info
 }
 
 export function clearModuleInfoCache() {
@@ -35,41 +38,57 @@ export function clearModuleInfoCache() {
 }
 
 export function invalidateModuleInfo(file) {
-  infoCache.delete(file)
+  for (const key of [...infoCache.keys()]) {
+    if (key === file || sameFile(key, file)) infoCache.delete(key)
+  }
 }
 
-async function resolveSpecifier(resolver, specifier, importer) {
+export async function resolveSpecifier(resolver, specifier, importer) {
   try {
     const resolved = await resolver(specifier, importer)
     if (!resolved) return { state: 'unresolved' }
-    const id = typeof resolved === 'string' ? resolved : resolved.id
+    let id = typeof resolved === 'string' ? resolved : resolved.id
     if (!id || id.startsWith('\0')) return { state: 'unresolved' }
-    if (!/^[a-zA-Z]:[\\/]/.test(id) && /^[a-z]+:/i.test(id) && !id.startsWith('file:')) {
+    if (id.startsWith('file:')) {
+      try {
+        id = fileURLToPath(id.replace(/\?.*$/, ''))
+      } catch {
+        return { state: 'unresolved' }
+      }
+    } else if (!/^[a-zA-Z]:[\\/]/.test(id) && /^[a-z]+:/i.test(id)) {
       return { state: 'unresolved' }
     }
-    return { state: 'resolved', file: id.replace(/\?.*$/, '') }
+    return { state: 'resolved', file: toPosixPath(id.replace(/\?.*$/, '')) }
   } catch {
     return { state: 'unresolved' }
   }
 }
 
-function bindingOf(info, name, scope = null, visited = new Set()) {
-  if (visited.has(name)) return null
-  visited.add(name)
-  const alias = lookupAlias(info, name, scope)
+function bindingOf(info, name, scope = null, visited = new Map()) {
+  const current = scope ?? info.moduleScope
+  let names = visited.get(current)
+  if (!names) {
+    names = new Set()
+    visited.set(current, names)
+  }
+  if (names.has(name)) return null
+  names.add(name)
+  const alias = lookupAlias(info, name, current)
   if (alias) {
-    if (alias.type === 'identifier') return bindingOf(info, alias.name, scope, visited)
-    if (alias.type === 'member') {
-      const base = bindingOf(info, alias.object, scope, visited)
+    const value = alias.value
+    if (value.type === 'identifier') return bindingOf(info, value.name, alias.scope, visited)
+    if (value.type === 'member') {
+      const base = bindingOf(info, value.object, alias.scope, visited)
       if (base?.kind === 'namespace') {
-        return { kind: 'member', source: base.source, property: alias.property }
+        return { kind: 'member', source: base.source, property: value.property }
       }
       if (base?.kind === 'import') {
-        return { kind: 'import', source: base.source, imported: `${base.imported}.${alias.property}` }
+        return { kind: 'import', source: base.source, imported: `${base.imported}.${value.property}` }
       }
       return null
     }
   }
+  if (isLocallyDeclared(info, name, current)) return null
   const imported = info.imports.get(name)
   if (imported) {
     if (imported.imported === '*') return { kind: 'namespace', source: imported.source }
@@ -86,7 +105,7 @@ function unresolvedSource(target, source, imported) {
 }
 
 function isTargetFile(file, targetFile) {
-  return Boolean(targetFile) && path.resolve(file) === path.resolve(targetFile)
+  return Boolean(targetFile) && sameFile(file, targetFile)
 }
 
 async function traceExport(resolver, file, exportName, visited, target, inTarget) {
@@ -109,6 +128,7 @@ async function traceExport(resolver, file, exportName, visited, target, inTarget
     if (base.state === 'unresolved') return base
     return { state: 'no' }
   }
+  if (atTarget && info.hasEsmExports === false) return { state: 'hit' }
   const entry = info.exports.get(exportName)
   if (entry) {
     if (entry.type === 'definition') return atTarget ? { state: 'hit' } : { state: 'no' }

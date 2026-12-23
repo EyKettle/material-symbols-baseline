@@ -1,4 +1,4 @@
-import { staticString } from './ast.js'
+import { staticString, unwrapExpression } from './ast.js'
 
 function importedName(node) {
   if (!node) return null
@@ -20,13 +20,18 @@ function isFunctionScope(node) {
   return FUNCTION_TYPES.has(node.type)
 }
 
+function isScopeNode(node) {
+  return isFunctionScope(node) || node.type === 'BlockStatement' || node.type === 'CatchClause'
+}
+
 /**
  * Extract import bindings, local aliases, string constants and export map from
  * a parsed module AST.
  * imports: localName -> { source, imported } where imported is a name or '*'
- * aliases: module-scope localName -> { type: 'identifier', name } | { type: 'member', object, property }
  * scopeAliases: scope node -> Map of localName -> alias (Program is the module scope)
  * scopeConsts: scope node -> Map of localName -> static string value
+ * scopeObjects: scope node -> Map of localName -> ObjectExpression
+ * scopeDeclarations: scope node -> Set of declared binding names (params, locals, catch params)
  * scopeParent: scope node -> parent scope node
  * scopeOf: AST node -> enclosing scope node
  * exports: exportName -> { type, ... }
@@ -35,14 +40,17 @@ function isFunctionScope(node) {
  *   { type: 'namespace', source }   export * as name from source
  *   { type: 'definition' }
  * stars: sources of export * from
+ * hasEsmExports: whether the module uses ESM export syntax
  */
 export function analyzeModule(ast) {
   const imports = new Map()
   const exports = new Map()
   const stars = []
+  let hasEsmExports = false
 
   for (const node of ast.program.body) {
     if (node.type === 'ImportDeclaration') {
+      if (node.importKind === 'type') continue
       const source = staticString(node.source)
       if (source === null) continue
       for (const spec of node.specifiers) {
@@ -51,11 +59,14 @@ export function analyzeModule(ast) {
         } else if (spec.type === 'ImportNamespaceSpecifier') {
           imports.set(spec.local.name, { source, imported: '*' })
         } else if (spec.type === 'ImportSpecifier') {
+          if (spec.importKind === 'type') continue
           const imported = importedName(spec.imported)
           if (imported !== null) imports.set(spec.local.name, { source, imported })
         }
       }
     } else if (node.type === 'ExportNamedDeclaration') {
+      hasEsmExports = true
+      if (node.exportKind === 'type') continue
       if (node.source) {
         const source = staticString(node.source)
         if (source === null) continue
@@ -66,6 +77,7 @@ export function analyzeModule(ast) {
             continue
           }
           if (spec.type !== 'ExportSpecifier') continue
+          if (spec.exportKind === 'type') continue
           const exported = importedName(spec.exported)
           const local = importedName(spec.local)
           if (exported !== null && local !== null) {
@@ -77,6 +89,7 @@ export function analyzeModule(ast) {
       } else {
         for (const spec of node.specifiers) {
           if (spec.type !== 'ExportSpecifier') continue
+          if (spec.exportKind === 'type') continue
           const exported = importedName(spec.exported)
           const local = importedName(spec.local)
           if (exported !== null && local !== null) {
@@ -85,8 +98,16 @@ export function analyzeModule(ast) {
         }
       }
     } else if (node.type === 'ExportDefaultDeclaration') {
-      exports.set('default', { type: 'definition' })
+      hasEsmExports = true
+      const declaration = unwrapExpression(node.declaration)
+      if (declaration?.type === 'Identifier') {
+        exports.set('default', { type: 'local', local: declaration.name })
+      } else {
+        exports.set('default', { type: 'definition' })
+      }
     } else if (node.type === 'ExportAllDeclaration') {
+      hasEsmExports = true
+      if (node.exportKind === 'type') continue
       const source = staticString(node.source)
       if (source === null) continue
       const exported = node.exported ? importedName(node.exported) : null
@@ -99,9 +120,18 @@ export function analyzeModule(ast) {
   const scopeAliases = new Map([[moduleScope, new Map()]])
   const scopeConsts = new Map([[moduleScope, new Map()]])
   const scopeObjects = new Map([[moduleScope, new Map()]])
+  const scopeDeclarations = new Map([[moduleScope, new Set()]])
   let defaultObject = null
   const scopeParent = new Map([[moduleScope, null]])
   const scopeOf = new Map()
+
+  const createScope = (node, parent) => {
+    scopeParent.set(node, parent)
+    scopeAliases.set(node, new Map())
+    scopeConsts.set(node, new Map())
+    scopeObjects.set(node, new Map())
+    scopeDeclarations.set(node, new Set())
+  }
 
   const nearestFunctionScope = (scope) => {
     let current = scope
@@ -109,6 +139,12 @@ export function analyzeModule(ast) {
       current = scopeParent.get(current)
     }
     return current ?? moduleScope
+  }
+
+  const declare = (scope, names) => {
+    const set = scopeDeclarations.get(scope)
+    if (!set) return
+    for (const name of names) set.add(name)
   }
 
   const visit = (node, scope) => {
@@ -120,27 +156,44 @@ export function analyzeModule(ast) {
     if (typeof node.type !== 'string') return
     scopeOf.set(node, scope)
     let childScope = scope
+    if (isScopeNode(node) && !(node.type === 'BlockStatement' && node === ast.program)) {
+      childScope = node
+      createScope(childScope, scope)
+    }
     if (isFunctionScope(node)) {
-      childScope = node
-      scopeParent.set(childScope, scope)
-      scopeAliases.set(childScope, new Map())
-      scopeConsts.set(childScope, new Map())
-      scopeObjects.set(childScope, new Map())
-    } else if (node.type === 'BlockStatement' && node !== ast.program) {
-      childScope = node
-      scopeParent.set(childScope, scope)
-      scopeAliases.set(childScope, new Map())
-      scopeConsts.set(childScope, new Map())
-      scopeObjects.set(childScope, new Map())
+      for (const param of node.params ?? []) {
+        declare(childScope, patternNames(param))
+      }
+      if (node.type === 'FunctionExpression' && node.id?.name) {
+        declare(childScope, [node.id.name])
+      }
+    }
+    if (node.type === 'CatchClause' && node.param) {
+      declare(childScope, patternNames(node.param))
     }
     if (node.type === 'VariableDeclaration') {
       const target = node.kind === 'var' ? nearestFunctionScope(childScope) : childScope
       collectAliases(node, scopeAliases.get(target) ?? scopeAliases.get(moduleScope))
       collectStringConsts(node, scopeConsts.get(target) ?? scopeConsts.get(moduleScope))
       collectObjectConsts(node, scopeObjects.get(target) ?? scopeObjects.get(moduleScope))
+      for (const declarator of node.declarations) {
+        declare(target, patternNames(declarator.id))
+      }
     }
-    if (node.type === 'ExportDefaultDeclaration' && node.declaration?.type === 'ObjectExpression') {
-      defaultObject = node.declaration
+    if (node.type === 'FunctionDeclaration' && node.id?.name) {
+      declare(scope, [node.id.name])
+    }
+    if (node.type === 'ClassDeclaration' && node.id?.name) {
+      declare(scope, [node.id.name])
+    }
+    if (node.type === 'ClassExpression' && node.id?.name) {
+      declare(childScope, [node.id.name])
+    }
+    if (node.type === 'ExportDefaultDeclaration') {
+      const declaration = unwrapExpression(node.declaration)
+      if (declaration?.type === 'ObjectExpression') {
+        defaultObject = declaration
+      }
     }
     for (const key of Object.keys(node)) {
       if (key === 'loc' || key === 'extra' || key === 'errors' || key === 'comments' || key === 'tokens') continue
@@ -152,24 +205,40 @@ export function analyzeModule(ast) {
 
   return {
     imports,
-    aliases: scopeAliases.get(moduleScope),
     exports,
     stars,
+    hasEsmExports,
     moduleScope,
     scopeAliases,
     scopeConsts,
     scopeObjects,
+    scopeDeclarations,
     defaultObject,
     scopeParent,
     scopeOf,
   }
 }
 
+export function isLocallyDeclared(info, name, scope) {
+  let current = scope ?? info.moduleScope
+  while (current) {
+    if (info.scopeDeclarations?.get(current)?.has(name)) return true
+    current = info.scopeParent.get(current)
+  }
+  return false
+}
+
+function isShadowed(info, name, scope) {
+  const declarations = info.scopeDeclarations?.get(scope)
+  return Boolean(declarations?.has(name))
+}
+
 export function lookupAlias(info, name, scope) {
   let current = scope ?? info.moduleScope
   while (current) {
     const map = info.scopeAliases.get(current)
-    if (map?.has(name)) return map.get(name)
+    if (map?.has(name)) return { value: map.get(name), scope: current }
+    if (isShadowed(info, name, current)) return null
     current = info.scopeParent.get(current)
   }
   return null
@@ -180,6 +249,7 @@ export function lookupConst(info, name, scope) {
   while (current) {
     const map = info.scopeConsts.get(current)
     if (map?.has(name)) return map.get(name)
+    if (isShadowed(info, name, current)) return null
     current = info.scopeParent.get(current)
   }
   return null
@@ -187,8 +257,9 @@ export function lookupConst(info, name, scope) {
 
 function collectAliases(declaration, aliases) {
   for (const declarator of declaration.declarations) {
-    if (declarator.id.type === 'Identifier' && declarator.init) {
-      const init = declarator.init
+    const init = unwrapExpression(declarator.init)
+    if (!init) continue
+    if (declarator.id.type === 'Identifier') {
       if (init.type === 'Identifier') {
         aliases.set(declarator.id.name, { type: 'identifier', name: init.name })
       } else if (
@@ -203,7 +274,7 @@ function collectAliases(declaration, aliases) {
           property: init.property.name,
         })
       }
-    } else if (declarator.id.type === 'ObjectPattern' && declarator.init?.type === 'Identifier') {
+    } else if (declarator.id.type === 'ObjectPattern' && init.type === 'Identifier') {
       for (const prop of declarator.id.properties) {
         if (prop.type !== 'ObjectProperty' || prop.computed) continue
         const key = importedName(prop.key)
@@ -211,7 +282,7 @@ function collectAliases(declaration, aliases) {
         if (key !== null && value.type === 'Identifier') {
           aliases.set(value.name, {
             type: 'member',
-            object: declarator.init.name,
+            object: init.name,
             property: key,
           })
         }
@@ -222,8 +293,9 @@ function collectAliases(declaration, aliases) {
 
 function collectObjectConsts(declaration, objects) {
   for (const declarator of declaration.declarations) {
-    if (declarator.id.type === 'Identifier' && declarator.init?.type === 'ObjectExpression') {
-      objects.set(declarator.id.name, declarator.init)
+    const init = unwrapExpression(declarator.init)
+    if (declarator.id.type === 'Identifier' && init?.type === 'ObjectExpression') {
+      objects.set(declarator.id.name, init)
     }
   }
 }
@@ -232,7 +304,8 @@ export function lookupObject(info, name, scope) {
   let current = scope ?? info.moduleScope
   while (current) {
     const map = info.scopeObjects.get(current)
-    if (map?.has(name)) return map.get(name)
+    if (map?.has(name)) return { value: map.get(name), scope: current }
+    if (isShadowed(info, name, current)) return null
     current = info.scopeParent.get(current)
   }
   return null
@@ -255,8 +328,6 @@ function collectDeclarationNames(declaration, exports) {
   } else if (
     declaration.type === 'FunctionDeclaration' ||
     declaration.type === 'ClassDeclaration' ||
-    declaration.type === 'TSInterfaceDeclaration' ||
-    declaration.type === 'TSTypeAliasDeclaration' ||
     declaration.type === 'TSEnumDeclaration'
   ) {
     if (declaration.id?.name) exports.set(declaration.id.name, { type: 'definition' })
@@ -264,19 +335,26 @@ function collectDeclarationNames(declaration, exports) {
 }
 
 function collectPatternNames(pattern, exports) {
-  if (!pattern) return
+  for (const name of patternNames(pattern)) {
+    exports.set(name, { type: 'definition' })
+  }
+}
+
+function patternNames(pattern, out = []) {
+  if (!pattern) return out
   if (pattern.type === 'Identifier') {
-    exports.set(pattern.name, { type: 'definition' })
+    out.push(pattern.name)
   } else if (pattern.type === 'ObjectPattern') {
     for (const prop of pattern.properties) {
-      if (prop.type === 'RestElement') collectPatternNames(prop.argument, exports)
-      else collectPatternNames(prop.value, exports)
+      if (prop.type === 'RestElement') patternNames(prop.argument, out)
+      else patternNames(prop.value, out)
     }
   } else if (pattern.type === 'ArrayPattern') {
-    for (const el of pattern.elements) collectPatternNames(el, exports)
+    for (const el of pattern.elements) patternNames(el, out)
   } else if (pattern.type === 'AssignmentPattern') {
-    collectPatternNames(pattern.left, exports)
+    patternNames(pattern.left, out)
   } else if (pattern.type === 'RestElement') {
-    collectPatternNames(pattern.argument, exports)
+    patternNames(pattern.argument, out)
   }
+  return out
 }

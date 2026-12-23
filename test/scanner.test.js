@@ -7,7 +7,12 @@ import { parseCss, matchCssRules } from '../src/scanner/css.js'
 import { analyzeModule } from '../src/scanner/module-info.js'
 import { matchCallRules } from '../src/scanner/call.js'
 import { setModuleInfoResolver } from '../src/scanner/resolution.js'
+import { parseRequestId, stripQuery } from '../src/scanner/request-id.js'
+import { isWithinDir, relativePath, sameFile, toPosixPath } from '../src/paths.js'
 import { normalizeOptions } from '../src/options.js'
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 
 test('builder validates rules and rejects malformed ones', () => {
   const { s } = createScanBuilder()
@@ -396,4 +401,337 @@ test('JSX attribute spread resolves inline objects, same-file consts and importe
   })
   setModuleInfoResolver(null)
   assert.deepEqual(hits.map((hit) => [hit.value, hit.variant]), [['search', 'outlined']])
+})
+
+test('request ids keep SFC script language suffixes and strip queries', () => {
+  assert.deepEqual(parseRequestId('/p/App.vue?vue&type=script&lang.ts'), { file: '/p/App.vue', ext: '.ts' })
+  assert.deepEqual(parseRequestId('/p/App.vue?vue&type=script&lang.tsx'), { file: '/p/App.vue', ext: '.tsx' })
+  assert.deepEqual(parseRequestId('/p/App.vue?vue&type=script&lang.js'), { file: '/p/App.vue', ext: '.js' })
+  assert.deepEqual(parseRequestId('/p/a.ts?commonjs-proxy'), { file: '/p/a.ts', ext: '.ts' })
+  assert.deepEqual(parseRequestId('/p/a.mjs?import&v=abc'), { file: '/p/a.mjs', ext: '.mjs' })
+  assert.equal(stripQuery('/p/a.ts?v=1&lang.ts'), '/p/a.ts')
+  assert.equal(stripQuery('/p/a.ts'), '/p/a.ts')
+})
+
+test('path identity follows symlinks and POSIX separators', async () => {
+  const dir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'msb-paths-'))
+  try {
+    const real = path.join(dir, 'real')
+    await mkdir(path.join(real, 'src'), { recursive: true })
+    await writeFile(path.join(real, 'src', 'a.js'), 'export const a = 1\n')
+    const link = path.join(dir, 'link')
+    await symlink(real, link, process.platform === 'win32' ? 'junction' : 'dir')
+    assert.equal(toPosixPath('a\\b\\c.js'), 'a/b/c.js')
+    assert.equal(sameFile(path.join(link, 'src', 'a.js'), path.join(real, 'src', 'a.js')), true)
+    assert.equal(isWithinDir(path.join(link, 'src', 'a.js'), real), true)
+    assert.equal(isWithinDir(path.join(real, 'src', 'a.js'), real), true)
+    assert.equal(isWithinDir(real, real), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('relativePath computes platform-native relative paths in POSIX form', () => {
+  const base = path.join(process.cwd(), 'base')
+  assert.equal(relativePath(base, base), '')
+  assert.equal(relativePath(base, path.join(base, 'child', 'file.js')), 'child/file.js')
+  assert.equal(relativePath(path.join(base, 'child'), base), '..')
+  assert.equal(relativePath(path.join(base, 'child', 'file.js'), base), '../..')
+  assert.equal(relativePath(base, path.join(process.cwd(), 'other', 'x.js')), '../other/x.js')
+})
+
+test('type-only imports and exports are ignored and local declarations shadow imports', async () => {
+  const files = {
+    '/pkg/index.js': `export function icon(name) { return name }`,
+    '/w/type-import.ts': `
+      import type { icon } from 'material-symbols-baseline'
+      export const a = icon('home')
+    `,
+    '/w/type-reexport.ts': `export type { icon } from 'material-symbols-baseline'`,
+    '/w/type-main.ts': `
+      import { icon } from './type-reexport.ts'
+      export const a = icon('home')
+    `,
+    '/w/local-shadow.ts': `
+      import { icon } from 'material-symbols-baseline'
+      const icon = (name: string) => name
+      export const a = icon('home')
+    `,
+    '/w/param-shadow.ts': `
+      import { icon } from 'material-symbols-baseline'
+      export function f(icon: (name: string) => string) { return icon('delete') }
+      export function g() { return icon('search') }
+    `,
+    '/w/catch-shadow.ts': `
+      import { icon } from 'material-symbols-baseline'
+      export function f() {
+        try { throw 1 } catch (icon) { return icon('menu') }
+      }
+    `,
+    '/w/fn-shadow.ts': `
+      import { icon } from 'material-symbols-baseline'
+      export function f() {
+        function icon(name) { return name }
+        return icon('settings')
+      }
+    `,
+  }
+  setModuleInfoResolver(async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null))
+  const resolver = async (specifier) => {
+    if (specifier === 'material-symbols-baseline') return '/pkg/index.js'
+    if (specifier === './type-reexport.ts') return '/w/type-reexport.ts'
+    return null
+  }
+  const { s } = createScanBuilder()
+  const rule = s.call('material-symbols-baseline', 'icon').arg(0)
+  const cases = [
+    ['/w/type-import.ts', []],
+    ['/w/type-main.ts', []],
+    ['/w/local-shadow.ts', []],
+    ['/w/param-shadow.ts', ['search']],
+    ['/w/catch-shadow.ts', []],
+    ['/w/fn-shadow.ts', []],
+  ]
+  for (const [file, expected] of cases) {
+    const ast = parseModule(files[file], file)
+    const info = analyzeModule(ast)
+    const hits = await matchCallRules(ast, [rule], 'outlined', { file, info, resolver })
+    assert.deepEqual(hits.map((hit) => hit.value), expected, file)
+  }
+  setModuleInfoResolver(null)
+})
+
+test('CJS target modules resolve as a hit without ESM export syntax', async () => {
+  const files = {
+    '/pkg/index.js': `exports.icon = function (name) { return name }`,
+    '/w/main.js': `import { icon } from 'material-symbols-baseline'\nexport const a = icon('home')`,
+  }
+  setModuleInfoResolver(async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null))
+  const resolver = async (specifier) => (specifier === 'material-symbols-baseline' ? '/pkg/index.js' : null)
+  const { s } = createScanBuilder()
+  const rule = s.call('material-symbols-baseline', 'icon').arg(0)
+  const ast = parseModule(files['/w/main.js'], '/w/main.js')
+  const info = analyzeModule(ast)
+  const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
+  setModuleInfoResolver(null)
+  assert.deepEqual(hits.map((hit) => [hit.value, hit.resolution?.state ?? 'hit']), [['home', 'hit']])
+})
+
+test('decorators parse and decorated modules still match icon calls', async () => {
+  const files = {
+    '/pkg/index.js': `export function icon(name) { return name }`,
+    '/w/dec.ts': `
+      import { icon } from 'material-symbols-baseline'
+      function dec(t) { return t }
+      @dec
+      class El {}
+      export const a = icon('home')
+      export { El }
+    `,
+  }
+  setModuleInfoResolver(async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null))
+  const resolver = async (specifier) => (specifier === 'material-symbols-baseline' ? '/pkg/index.js' : null)
+  const { s } = createScanBuilder()
+  const rule = s.call('material-symbols-baseline', 'icon').arg(0)
+  const ast = parseModule(files['/w/dec.ts'], '/w/dec.ts')
+  const info = analyzeModule(ast)
+  const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/dec.ts', info, resolver })
+  setModuleInfoResolver(null)
+  assert.deepEqual(hits.map((hit) => hit.value), ['home'])
+})
+
+test('JSX spreads unwrap TypeScript assertions in inline and const objects', async () => {
+  const { s } = createScanBuilder()
+  const rules = [s.jsx('Icon').attr('id')]
+  const cases = [
+    ['const object as const', `const p = { id: 'home' } as const\nexport const a = <Icon {...p} />`, 'home'],
+    ['const object satisfies', `const p = ({ id: 'search' } satisfies Record<string, string>)\nexport const a = <Icon {...p} />`, 'search'],
+    ['const object non-null', `const p = { id: 'menu' }!\nexport const a = <Icon {...p} />`, 'menu'],
+    ['inline object satisfies', `export const a = <Icon {...({ id: 'settings' } satisfies object)} />`, 'settings'],
+    ['spread argument as const', `const p = { id: 'delete' } as const\nexport const a = <Icon {...(p as const)} />`, 'delete'],
+  ]
+  for (const [label, code, expected] of cases) {
+    const ast = parseModule(code, 'a.tsx')
+    const info = analyzeModule(ast)
+    const hits = await matchJsxRules(ast, rules, 'outlined', { file: 'a.tsx', info })
+    assert.deepEqual(hits.map((hit) => hit.value), [expected], label)
+  }
+})
+
+test('JSX spreads follow barrels, re-exports and default exports with defining scope', async () => {
+  const files = {
+    '/w/inner.js': `export const p = { id: 'menu' }`,
+    '/w/barrel.js': `export * from './inner.js'`,
+    '/w/reexport.js': `export { p as props } from './inner.js'`,
+    '/w/default.js': `const p = { id: 'settings' }\nexport default p`,
+    '/w/outer.js': `export const p = { id: 'outer' }`,
+    '/w/props.js': `import { p } from './outer.js'\nexport const q = { ...p }`,
+    '/w/main.jsx': `
+      import { props } from './reexport.js'
+      import { p as barrelP } from './barrel.js'
+      import def from './default.js'
+      import { q } from './props.js'
+      const p = { id: 'shadow' }
+      export const a = <Icon {...props} />
+      export const b = <Icon {...barrelP} />
+      export const c = <Icon {...def} />
+      export const d = <Icon {...q} />
+      export const e = <Icon {...p} />
+    `,
+  }
+  const resolver = async (specifier) => {
+    if (specifier === './reexport.js') return '/w/reexport.js?v=123'
+    if (specifier === './barrel.js') return '/w/barrel.js'
+    if (specifier === './inner.js') return '/w/inner.js'
+    if (specifier === './default.js') return '/w/default.js'
+    if (specifier === './outer.js') return '/w/outer.js'
+    if (specifier === './props.js') return '/w/props.js'
+    if (specifier === './virtual.js') return '\0virtual.js'
+    return null
+  }
+  const loadModuleInfo = async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null)
+  const { s } = createScanBuilder()
+  const rules = [s.jsx('Icon').attr('id')]
+  const ast = parseModule(files['/w/main.jsx'], '/w/main.jsx')
+  const info = analyzeModule(ast)
+  const hits = await matchJsxRules(ast, rules, 'outlined', { file: '/w/main.jsx', info, resolver, loadModuleInfo })
+  assert.deepEqual(
+    hits.map((hit) => hit.value),
+    ['menu', 'menu', 'settings', 'outer', 'shadow'],
+  )
+})
+
+test('CJS target inside a nested namespace call resolves as a hit', async () => {
+  const files = {
+    '/pkg/index.cjs': `exports.icon = function (name) { return name }`,
+    '/w/main.js': `import * as ns from 'material-symbols-baseline'\nexport const a = ns.icon('home')`,
+  }
+  setModuleInfoResolver(async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null))
+  const resolver = async (specifier) => (specifier === 'material-symbols-baseline' ? '/pkg/index.cjs' : null)
+  const { s } = createScanBuilder()
+  const rule = s.call('material-symbols-baseline', 'icon').arg(0)
+  const ast = parseModule(files['/w/main.js'], '/w/main.js')
+  const info = analyzeModule(ast)
+  const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
+  setModuleInfoResolver(null)
+  assert.deepEqual(hits.map((hit) => hit.value), ['home'])
+})
+
+test('aliases and spread objects evaluate in their defining lexical scope', async () => {
+  const files = {
+    '/pkg/index.js': `export function icon(name) { return name }`,
+    '/w/alias.ts': `
+      import { icon } from 'material-symbols-baseline'
+      const topIcon = icon
+      export function render(icon: string) { return topIcon('home') }
+      export function other() {
+        const icon = (name: string) => name
+        return topIcon('search') + icon('menu')
+      }
+    `,
+    '/w/spread.tsx': `
+      const base = { id: 'home' }
+      const cardProps = { ...base }
+      export function Card(base: { id: string }) { return <Icon {...cardProps} /> }
+      export function Card2() {
+        const base = { id: 'wrong' }
+        return <Icon {...cardProps} />
+      }
+    `,
+  }
+  const resolver = async (specifier) => {
+    if (specifier === 'material-symbols-baseline') return '/pkg/index.js'
+    return null
+  }
+  const { s } = createScanBuilder()
+  const callRule = s.call('material-symbols-baseline', 'icon').arg(0)
+  const aliasAst = parseModule(files['/w/alias.ts'], '/w/alias.ts')
+  const aliasHits = await matchCallRules(aliasAst, [callRule], 'outlined', {
+    file: '/w/alias.ts',
+    info: analyzeModule(aliasAst),
+    resolver,
+  })
+  assert.deepEqual(aliasHits.map((hit) => hit.value), ['home', 'search'])
+  const jsxRules = [s.jsx('Icon').attr('id')]
+  const spreadAst = parseModule(files['/w/spread.tsx'], '/w/spread.tsx')
+  const spreadHits = await matchJsxRules(spreadAst, jsxRules, 'outlined', {
+    file: '/w/spread.tsx',
+    info: analyzeModule(spreadAst),
+  })
+  assert.deepEqual(spreadHits.map((hit) => hit.value), ['home', 'home'])
+})
+
+test('JSX spreads handle diamond references without false cycles', async () => {
+  const { s } = createScanBuilder()
+  const rules = [s.jsx('Icon').attr('id').variantFrom('variant')]
+  const l2 = `
+    const base = { id: 'home', variant: 'sharp' }
+    const left = { ...base }
+    const right = { ...base, id: 'menu' }
+    const merged = { ...left, ...right }
+    const reversed = { ...right, ...left }
+    export const a = <Icon {...merged} />
+    export const b = <Icon {...reversed} />
+  `
+  const l2Ast = parseModule(l2, 'a.jsx')
+  const l2Hits = await matchJsxRules(l2Ast, rules, 'outlined', {
+    file: 'a.jsx',
+    info: analyzeModule(l2Ast),
+  })
+  assert.deepEqual(
+    l2Hits.map((hit) => [hit.value, hit.variant]),
+    [
+      ['menu', 'sharp'],
+      ['home', 'sharp'],
+    ],
+  )
+
+  const files = {
+    '/w/base.js': `export const base = { id: 'home', variant: 'sharp' }`,
+    '/w/derived.js': `
+      import { base } from './base.js'
+      export const left = { ...base }
+      export const right = { ...base, id: 'menu' }
+    `,
+    '/w/merged.js': `
+      import { left, right } from './derived.js'
+      export const merged = { ...left, ...right }
+    `,
+    '/w/main.jsx': `
+      import { merged } from './merged.js'
+      export const a = <Icon {...merged} />
+    `,
+  }
+  const resolver = async (specifier) => {
+    if (specifier === './base.js') return '/w/base.js'
+    if (specifier === './derived.js') return '/w/derived.js'
+    if (specifier === './merged.js') return '/w/merged.js'
+    return null
+  }
+  const loadModuleInfo = async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null)
+  const l3Ast = parseModule(files['/w/main.jsx'], '/w/main.jsx')
+  const l3Hits = await matchJsxRules(l3Ast, rules, 'outlined', {
+    file: '/w/main.jsx',
+    info: analyzeModule(l3Ast),
+    resolver,
+    loadModuleInfo,
+  })
+  assert.deepEqual(
+    l3Hits.map((hit) => [hit.value, hit.variant]),
+    [['menu', 'sharp']],
+  )
+
+  const cyclic = `
+    const a = { ...b }
+    const b = { ...a }
+    const self = { ...self }
+    export const c = <Icon {...a} />
+    export const d = <Icon {...self} />
+  `
+  const cyclicAst = parseModule(cyclic, 'c.jsx')
+  const cyclicHits = await matchJsxRules(cyclicAst, rules, 'outlined', {
+    file: 'c.jsx',
+    info: analyzeModule(cyclicAst),
+  })
+  assert.deepEqual(cyclicHits, [])
 })

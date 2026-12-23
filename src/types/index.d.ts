@@ -78,6 +78,6 @@ export interface FontReducerOptions {
 
 export declare function icon(name: IconName): IconName
 
-export default function fontReducer(options: FontReducerOptions): Promise<Plugin>
+export default function fontReducer(options: FontReducerOptions): Promise<Plugin[]>
 
 export type { IconName }

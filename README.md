@@ -112,10 +112,11 @@ All references are merged by `(variant, name)`.
 
 The in-use variants come from `@font-face` rules for the package font families in the CSS Vite compiles (direct imports, nested `@import` chains and style exports, preprocessor sources, HTML `<style>` blocks, SFC `<style>` blocks and `?inline` imports) and from the `variants` option.
 Build emits a content-hashed font per imported variant and a stable `assets/material-symbols-<variant>.woff2` for a variant only listed in `variants`; the full font is not emitted and each `@font-face` source points to the subset font.
-A reference to a variant that is not in use is not counted and produces a warning.
+In builds, a reference to a variant that is not in use is not counted and produces a warning.
 An in-use variant with no references emits a valid empty subset (`.notdef` only, four axes preserved) without warning.
 
-Dev mode rewrites the `@font-face` source to a middleware endpoint that serves the full corrected font, and rescans matched files on watcher events.
+Dev mode rewrites the `@font-face` source to a middleware endpoint that serves the full corrected font.
+It reports single-point diagnostics only, emits no `variant-not-in-use` warning and no per-variant count summary, and rescans matched files and scanned files whose static imports changed on watcher events.
 
 ### Subsetting
 
@@ -130,7 +131,7 @@ Two facts make naive subsetting fail:
   Subsetting by glyph ID with `NO_LAYOUT_CLOSURE` avoids both.
 
 The plugin reads `assets/icon-data-<variant>.json` only: a name absent from that table is an unknown icon.
-Warnings are printed through the Vite logger with `file:line:column`, cause and suggestion; each call site warns once per category per session; a per-variant count summary is printed at the end; warnings never fail the build.
+Warnings are printed through the Vite logger with `file:line:column`, cause and suggestion; each distinct error behaviour (category, location and message, so a different icon ID or variant at the same location is reported separately) is reported once per session and a repeated transform of the same error does not repeat it; in builds a per-variant count summary is printed at the end based on the complete module graph; warnings never fail the build.
 Known uncovered scenarios: non-literal expressions (variables, function results, conditional expressions), unresolved JSX spreads (conditional expressions, function results, parameters), non-exact CSS selectors and CSS-in-JS, non-JSX template output, and component wrappers or aliases that hide the target tag.
 
 The plugin applies to the client environment only: SSR builds emit no fonts and server-only icon calls are ignored.

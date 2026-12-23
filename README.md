@@ -159,6 +159,11 @@ python3 scripts/generate-icon-data.py assets src/types/icon-names.d.ts
 Repeat per variant (`rounded`, `sharp`), then record the printed upstream versions in `upstream-versions.json`.
 The correction script keeps the upstream `head.modified` timestamp, so the same upstream font always produces the same WOFF2 bytes.
 
+For interactive calibration of glyph size and alignment, run `pnpm calibrate` (`python3 tools/calibrator/server.py`).
+It serves a local workbench at `http://127.0.0.1:4173/` with a normalized `1em` vector microscope, a mixed Chinese/English browser sandbox, live parameter linking, and exportable settings; pass `--port 0` to pick a free port.
+The interface is available in Chinese (`zh-CN`) and English (`en`), switchable at the top of the page; the initial language follows `?lang=`, the `lang` field in `?state=` JSON, `localStorage`, or the browser language, and exported state JSON includes the current `lang`.
+The calibrator lives in `tools/calibrator/`, is a repository debugging aid only, and is not included in the npm package (`files` lists only `src`, `assets`, and `NOTICE`).
+
 ## License
 
 Material Symbols is licensed under Apache 2.0 by Google.

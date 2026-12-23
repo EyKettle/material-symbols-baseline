@@ -159,6 +159,11 @@ python3 scripts/generate-icon-data.py assets src/types/icon-names.d.ts
 每个变体重复一遍（`rounded`、`sharp`），再把打印的上游版本号记入 `upstream-versions.json`。
 修正脚本保留上游的 `head.modified` 时间戳，同一上游字体总是生成相同的 WOFF2 字节。
 
+如需交互校准字形尺寸与对齐，运行 `pnpm calibrate`（`python3 tools/calibrator/server.py`）。
+它在 `http://127.0.0.1:4173/` 提供本地工作台：归一化 `1em` 矢量显微镜、真实浏览器中英混排沙盒、实时参数联动与可导出的设置；传入 `--port 0` 可选择空闲端口。
+界面提供中文（`zh-CN`）与 English（`en`）两版，可在页眉顶部实时切换；初始语言依次取 `?lang=`、`?state=` JSON 的 `lang` 字段、`localStorage` 或浏览器语言，导出的状态 JSON 会包含当前 `lang`。
+校准工具位于 `tools/calibrator/`，仅作仓库调试用途，不包含在 npm 发布包中（`files` 只列出 `src`、`assets` 与 `NOTICE`）。
+
 ## 许可证
 
 Material Symbols 由 Google 以 Apache 2.0 发布。

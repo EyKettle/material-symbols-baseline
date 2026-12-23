@@ -7,11 +7,14 @@
 把 Material Symbols 修正到与文本基线和 cap 高对齐。
 不需要容器纪律，不需要 CSS 补偿。
 
+- [更新日志][changelog]
+
 [version-badge]: https://img.shields.io/npm/v/material-symbols-baseline.svg
 [downloads-badge]: https://img.shields.io/npm/dm/material-symbols-baseline.svg
 [license-badge]: https://img.shields.io/npm/l/material-symbols-baseline.svg
 [npm]: https://www.npmjs.com/package/material-symbols-baseline
 [license]: ./LICENSE
+[changelog]: ./CHANGELOG.md
 
 ## 问题
 
@@ -142,6 +145,7 @@ CSS 锚点在规则的每个选择器中匹配任意一个与锚点选择器 AST
 `.github/workflows/release.yml` 每日定时运行并支持手动触发。
 它拉取三个变体的上游 Google Fonts 样式表，将其 gstatic 版本号与 `upstream-versions.json` 比较；任一版本变化时用下列脚本重新生成字体、图标数据与类型联合、递增 patch 版本、运行测试、提交结果，并通过可信发布发布到 npm。
 当前包版本尚未发布到 npm 时直接发布该版本而不递增；没有任何变化时，版本检查后即结束。
+自动同步字体的发版只递增 patch 版本，不创建 Git 标签，也不写入[更新日志][changelog]；Git 标签与[更新日志][changelog]只保留给包含包行为变动的版本。
 本地重新生成：
 
 ```sh

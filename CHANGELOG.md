@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Automated patch releases that only refresh upstream Google Fonts assets are omitted; this file records versions that change package behavior.
+
+## [Unreleased]
+
+### Fixed
+
+- Stop emitting premature `variant-not-in-use` warnings in `vite` dev when stylesheets load asynchronously or through lazy routes; dev mode now reports single-site diagnostics immediately without waiting for CSS, while whole-graph variant warnings and count summaries run only during builds.
+- Deduplicate diagnostics by concrete error identity (category, location, and message) and include value-position slots in hit keys so distinct unknown icon names, variants, or attributes at the same source location are each reported and counted.
+- Reset per-build module state and filter hits against active module IDs so `vite build --watch` rebuilds and repeated `build()` calls reusing a plugin instance drop removed variants, icons, and fonts.
+- Separate file-level watcher generations from normalized sub-request probe generations so multiple inline `<script type="module">` blocks in HTML and concurrent SFC `<script>` / `<script setup>` blocks keep independent icon hits while stripping cache-busting queries (`?v=`, `?t=`).
+- Rescan matched files when their static imports change in dev, skip watcher-handled or deleted files cleanly during the initial dev scan, and clear pending diagnostic timers on `closeBundle` (including `middlewareMode` servers).
+
+## [0.1.1] - 2026-12-23
+
+### Changed
+
+- `fontReducer()` now resolves to `Promise<Plugin[]>` (a pre-stage scanner plugin and a normal-stage CSS plugin) instead of `Promise<Plugin>`.
+
+### Fixed
+
+- Detect in-use variants and rewrite `@font-face` sources after `vite:css` compilation so nested CSS `@import` chains, package `style` exports, Sass/Less/Stylus preprocessors, HTML `<style>` blocks, SFC `<style>` blocks, `?inline` CSS imports, `build.lib`, and Vite 6/7/8 asset placeholders subset fonts without leaking the full font or breaking JS chunks.
+- Map Vite's optimized `.vite/deps` entry back to its source module on dev cold start and avoid caching transient read failures, eliminating false `import-resolution-failure` fallback warnings on `icon()` calls.
+- Support SFC `<script lang="ts">` queries, decorators, TypeScript assertions (`as`, `satisfies`, non-null) in strings, aliases, and JSX spreads, barrel and default re-exports evaluated in their defining lexical scope, diamond JSX spread references, CommonJS call targets, and type-only imports/exports or local bindings shadowing imports.
+- Normalize path identity across symlinks (`resolve.preserveSymlinks`) and Windows paths (drive-letter case, junctions, and `/@fs/` URLs).
+
+## [0.1.0] - 2026-12-22
+
+### Added
+
+- Corrected Material Symbols variable WOFF2 fonts (`outlined`, `rounded`, `sharp`) aligned to text baseline and cap height while preserving the `FILL`, `GRAD`, `opsz`, and `wght` axes, exposed via `./outlined.css`, `./rounded.css`, and `./sharp.css`.
+- Identity helper `icon(name)` typed with the generated `IconName` union of 4,326 ligature names, usable in browser and SSR runtimes without loading build-time dependencies.
+- Vite build-time font-subsetting plugin (`fontReducer`) for client environments (Vite 6, 7, and 8 on Node `>=22.12.0`), subsetting in-use variants by glyph ID with HarfBuzz (`rlig`/`rclt`, `NO_LAYOUT_CLOSURE`, and `FeatureVariations` preserved for `FILL`) and serving full corrected fonts in dev mode.
+- Built-in transform probe for calls resolving to `material-symbols-baseline`'s `icon` export, custom `scan` rules (`s.jsx`, `s.css`, `s.call`) with static JSX spread resolution up to imported `const` objects, structured Vite logger diagnostics, and automated daily upstream font sync.
+
+[Unreleased]: https://github.com/EyKettle/material-symbols-baseline/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/EyKettle/material-symbols-baseline/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/EyKettle/material-symbols-baseline/releases/tag/v0.1.0

@@ -7,11 +7,14 @@ English | [中文](README.zh-Hans.md)
 Material Symbols corrected to align with text baseline and cap height.
 No container discipline, no CSS compensation.
 
+- [Changelog][changelog]
+
 [version-badge]: https://img.shields.io/npm/v/material-symbols-baseline.svg
 [downloads-badge]: https://img.shields.io/npm/dm/material-symbols-baseline.svg
 [license-badge]: https://img.shields.io/npm/l/material-symbols-baseline.svg
 [npm]: https://www.npmjs.com/package/material-symbols-baseline
 [license]: ./LICENSE
+[changelog]: ./CHANGELOG.md
 
 ## The problem
 
@@ -142,6 +145,7 @@ Importing the package in Node loads only `icon`; the plugin module is loaded whe
 `.github/workflows/release.yml` runs daily and on manual dispatch.
 It fetches the three upstream Google Fonts stylesheets, compares their gstatic version numbers with `upstream-versions.json`, and when any version changed regenerates the fonts, icon data and type union with the scripts below, bumps the patch version, runs the tests, commits the result and publishes to npm through trusted publishing.
 When the current package version is not on npm yet, it publishes that version without bumping; when nothing changed, the run stops after the version check.
+Automated font-sync releases advance the patch version without creating Git tags or adding entries to the [changelog][changelog]; Git tags and [changelog][changelog] entries are kept only for releases that change package behavior.
 To regenerate locally:
 
 ```sh

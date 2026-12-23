@@ -799,6 +799,7 @@ test('Vite 6 and 7 asset placeholders with short ids are deleted as stale full f
     const emittedFiles = new Map()
     let nextId = 0
     const context = {
+      getModuleIds: () => ['/p/src/style.css'],
       getFileName(refId) {
         if (staleFiles[refId]) return staleFiles[refId]
         return emittedFiles.get(refId)
@@ -820,6 +821,807 @@ test('Vite 6 and 7 asset placeholders with short ids are deleted as stale full f
     assert.ok(!cssText.includes('@msb-font'))
     assert.ok(!cssText.includes('material-symbols-baseline.invalid'))
     assert.ok(!cssText.includes('__VITE_ASSET__'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function waitFor(predicate, timeout = 5000) {
+  const start = Date.now()
+  while (!predicate()) {
+    if (Date.now() - start > timeout) throw new Error('timed out waiting for condition')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
+test('same JSX element icon attributes are counted and diagnosed independently', async () => {
+  const dir = await makeProject()
+  try {
+    await writeFile(
+      path.join(dir, 'src', 'main.jsx'),
+      `import 'material-symbols-baseline/outlined.css'
+import { icon } from 'material-symbols-baseline'
+export const a = icon('home')
+export function App() {
+  return <Icon id="search" name="bad_one" />
+}
+`,
+    )
+    const warnings = []
+    const infos = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+      infoOnce: (m) => infos.push(String(m)),
+    }
+    await build({
+      root: dir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins: [
+        fontReducer({
+          root: 'src',
+          logLevel: 'info',
+          scan: (s) => s.files('**/*.jsx', s.jsx('Icon').attr('id'), s.jsx('Icon').attr('name')),
+        }),
+      ],
+    })
+    const unknown = warnings.filter((line) => line.includes('"bad_one" is not a known icon name'))
+    assert.equal(unknown.length, 1)
+    assert.ok(infos.some((line) => line.includes('variant "outlined": 2 icon(s)')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('unknown icon literals are diagnosed without any in-use variant', async () => {
+  const dir = await makeProject()
+  try {
+    await writeFile(
+      path.join(dir, 'src', 'main.jsx'),
+      `import { icon } from 'material-symbols-baseline'
+export const a = icon('bad_static')
+export function App({ v }) {
+  return <div><Icon id="bad_dynamic" variant={v} /><Icon id="bad_static_variant" variant="sharp" /></div>
+}
+`,
+    )
+    const warnings = []
+    const infos = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+      infoOnce: (m) => infos.push(String(m)),
+    }
+    await build({
+      root: dir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins: [
+        fontReducer({
+          root: 'src',
+          logLevel: 'info',
+          scan: (s) => s.files('**/*.jsx', s.jsx('Icon').attr('id').variantFrom('variant')),
+        }),
+      ],
+    })
+    assert.ok(
+      warnings.some((line) =>
+        line.includes('"bad_static" is not a known icon name for variant "outlined"'),
+      ),
+    )
+    assert.ok(
+      warnings.some((line) =>
+        line.includes('"bad_dynamic" is not a known icon name for variant "outlined"'),
+      ),
+    )
+    assert.ok(
+      warnings.some((line) =>
+        line.includes('"bad_dynamic" is not a known icon name for variant "rounded"'),
+      ),
+    )
+    assert.ok(
+      warnings.some((line) =>
+        line.includes('"bad_dynamic" is not a known icon name for variant "sharp"'),
+      ),
+    )
+    assert.ok(
+      warnings.some((line) =>
+        line.includes('"bad_static_variant" is not a known icon name for variant "sharp"'),
+      ),
+    )
+    assert.ok(warnings.some((line) => line.includes('variant "sharp" is not in use')))
+    assert.ok(!infos.some((line) => line.includes('icon(s)')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('watch rebuild drops removed modules, files and variants', async () => {
+  const dir = await makeProject()
+  let watcher
+  try {
+    const main = path.join(dir, 'src', 'main.jsx')
+    const extra = path.join(dir, 'src', 'extra.jsx')
+    await writeFile(path.join(dir, 'src', 'outlined.css'), `@import "material-symbols-baseline/outlined.css";\n`)
+    await writeFile(path.join(dir, 'src', 'sharp.css'), `@import "material-symbols-baseline/sharp.css";\n`)
+    await writeFile(
+      extra,
+      `import './sharp.css'
+export function Extra() { return <Icon id="settings" variant="sharp" /> }
+`,
+    )
+    await writeFile(
+      main,
+      `import './outlined.css'
+import './extra.jsx'
+import { icon } from 'material-symbols-baseline'
+export const a = icon('home')
+`,
+    )
+    const warnings = []
+    const infos = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+      infoOnce: (m) => infos.push(String(m)),
+    }
+    let endCount = 0
+    const waiters = []
+    const waitForEnd = (timeout = 15000) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timed out waiting for watch build')), timeout)
+        waiters.push(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+    const waitForNextEnd = (after, timeout) => {
+      if (endCount > after) return Promise.resolve()
+      return waitForEnd(timeout)
+    }
+    watcher = await build({
+      root: dir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins: [
+        fontReducer({
+          root: 'src',
+          logLevel: 'info',
+          scan: (s) => s.files('**/*.jsx', s.jsx('Icon').attr('id').variantFrom('variant')),
+        }),
+      ],
+      build: { watch: { buildDelay: 150 } },
+    })
+    watcher.on('event', (event) => {
+      if (event.code === 'END') {
+        endCount += 1
+        const pending = waiters.splice(0)
+        for (const resolve of pending) resolve()
+      }
+    })
+    await waitForNextEnd(0)
+    const firstFiles = await listDist(dir)
+    const firstWoff = Object.keys(firstFiles).filter((name) => name.endsWith('.woff2'))
+    assert.equal(firstWoff.length, 2)
+    const infoStart = infos.length
+    const beforeChange = endCount
+    await writeFile(
+      main,
+      `import './outlined.css'
+import { icon } from 'material-symbols-baseline'
+export const a = icon('home')
+`,
+    )
+    await rm(extra)
+    await rm(path.join(dir, 'src', 'sharp.css'))
+    let seenEnd = beforeChange
+    let converged = false
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await waitForNextEnd(seenEnd)
+      seenEnd = endCount
+      let files
+      try {
+        files = await listDist(dir)
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue
+        throw error
+      }
+      const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
+      if (woff.length === 1 && woff[0].includes('outlined')) {
+        converged = true
+        for (const [name, bytes] of Object.entries(files)) {
+          assert.ok(bytes.byteLength < 100000, `${name} is unexpectedly large`)
+        }
+        break
+      }
+    }
+    assert.ok(converged, 'watch rebuild did not converge to the outlined-only output')
+    assert.ok(!infos.slice(infoStart).some((line) => line.includes('variant "sharp"')))
+    assert.equal(warnings.length, 0)
+  } finally {
+    if (watcher) await watcher.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('reusing the plugin array across builds isolates each round', async () => {
+  const dir = await makeProject()
+  try {
+    const main = path.join(dir, 'src', 'main.jsx')
+    const extra = path.join(dir, 'src', 'extra.jsx')
+    await writeFile(path.join(dir, 'src', 'outlined.css'), `@import "material-symbols-baseline/outlined.css";\n`)
+    await writeFile(path.join(dir, 'src', 'sharp.css'), `@import "material-symbols-baseline/sharp.css";\n`)
+    await writeFile(
+      extra,
+      `import './sharp.css'
+export function Extra() { return <Icon id="settings" variant="sharp" /> }
+`,
+    )
+    await writeFile(
+      main,
+      `import './outlined.css'
+import './extra.jsx'
+import { icon } from 'material-symbols-baseline'
+export const a = icon('home')
+`,
+    )
+    const warnings = []
+    const infos = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+      infoOnce: (m) => infos.push(String(m)),
+    }
+    const plugins = await fontReducer({
+      root: 'src',
+      logLevel: 'info',
+      scan: (s) => s.files('**/*.jsx', s.jsx('Icon').attr('id').variantFrom('variant')),
+    })
+    const config = {
+      root: dir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins,
+    }
+    await build(config)
+    const firstWoff = Object.keys(await listDist(dir)).filter((name) => name.endsWith('.woff2'))
+    assert.equal(firstWoff.length, 2)
+    warnings.length = 0
+    infos.length = 0
+    await writeFile(
+      main,
+      `import './outlined.css'
+import { icon } from 'material-symbols-baseline'
+export const a = icon('home')
+`,
+    )
+    await rm(extra)
+    await rm(path.join(dir, 'src', 'sharp.css'))
+    await build(config)
+    const files = await listDist(dir)
+    const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
+    assert.equal(woff.length, 1)
+    assert.ok(woff[0].includes('outlined'))
+    for (const [name, bytes] of Object.entries(files)) {
+      assert.ok(bytes.byteLength < 100000, `${name} is unexpectedly large`)
+    }
+    assert.ok(!infos.some((line) => line.includes('variant "sharp"')))
+    assert.equal(warnings.length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('dev server reports single-point diagnostics without variant-not-in-use', async () => {
+  const dir = await makeProject()
+  await writeFile(
+    path.join(dir, 'src', 'main.jsx'),
+    `import { icon } from 'material-symbols-baseline'
+export const a = icon('bad_one')
+export const b = icon('home')
+`,
+  )
+  await writeFile(path.join(dir, 'src', 'App.jsx'), `export const c = <Icon id="bad_jsx" />\n`)
+  const warnings = []
+  const infos = []
+  const logger = {
+    warn: (m) => warnings.push(String(m)),
+    info: (m) => infos.push(String(m)),
+    error: () => {},
+    warnOnce: (m) => warnings.push(String(m)),
+    infoOnce: (m) => infos.push(String(m)),
+  }
+  const server = await createServer({
+    root: dir,
+    configFile: false,
+    logLevel: 'silent',
+    customLogger: logger,
+    server: { port: 0 },
+    plugins: [
+      fontReducer({
+        root: 'src',
+        logLevel: 'warn',
+        scan: (s) => s.files('**/*.jsx', s.jsx('Icon').attr('id')),
+      }),
+    ],
+  })
+  try {
+    await server.listen()
+    await waitFor(() => warnings.some((line) => line.includes('"bad_jsx"')))
+    assert.ok(!warnings.some((line) => line.includes('is not in use')))
+    assert.ok(!infos.some((line) => line.includes('icon(s)')))
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal(warnings.filter((line) => line.includes('"bad_jsx"')).length, 1)
+    const address = server.httpServer.address()
+    const response = await fetch(`http://localhost:${address.port}/src/main.jsx`)
+    assert.equal(response.status, 200)
+    await response.text()
+    await waitFor(() => warnings.some((line) => line.includes('"bad_one"')))
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 1)
+    assert.equal(warnings.filter((line) => line.includes('"bad_jsx"')).length, 1)
+    assert.ok(!warnings.some((line) => line.includes('is not in use')))
+  } finally {
+    await server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('dev server reports no variant-not-in-use with slow CSS, disabled pretransform and lazy variants', async () => {
+  const dir = await makeProject()
+  await writeFile(path.join(dir, 'src', 'outlined.css'), `@import "material-symbols-baseline/outlined.css";\n`)
+  await writeFile(path.join(dir, 'src', 'sharp.css'), `@import "material-symbols-baseline/sharp.css";\n`)
+  await writeFile(
+    path.join(dir, 'src', 'main.jsx'),
+    `import './outlined.css'
+import { icon } from 'material-symbols-baseline'
+export const a = icon('home')
+`,
+  )
+  await writeFile(
+    path.join(dir, 'src', 'lazy.jsx'),
+    `import './sharp.css'
+export function Lazy() { return <Icon id="settings" variant="sharp" /> }
+`,
+  )
+  const warnings = []
+  const logger = {
+    warn: (m) => warnings.push(String(m)),
+    info: () => {},
+    error: () => {},
+    warnOnce: (m) => warnings.push(String(m)),
+  }
+  const slowCss = {
+    name: 'slow-css',
+    enforce: 'pre',
+    async transform(_code, id) {
+      if (id.includes('.css')) await new Promise((resolve) => setTimeout(resolve, 400))
+      return null
+    },
+  }
+  const server = await createServer({
+    root: dir,
+    configFile: false,
+    logLevel: 'silent',
+    customLogger: logger,
+    server: { port: 0, preTransformRequests: false },
+    plugins: [
+      slowCss,
+      fontReducer({
+        root: 'src',
+        logLevel: 'warn',
+        scan: (s) => s.files('**/*.jsx', s.jsx('Icon').attr('id').variantFrom('variant')),
+      }),
+    ],
+  })
+  try {
+    await server.listen()
+    const address = server.httpServer.address()
+    const base = `http://localhost:${address.port}`
+    await fetch(`${base}/src/main.jsx`).then((r) => r.text())
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    assert.equal(warnings.length, 0)
+    await fetch(`${base}/src/lazy.jsx`).then((r) => r.text())
+    await fetch(`${base}/src/outlined.css`).then((r) => r.text())
+    await fetch(`${base}/src/sharp.css`).then((r) => r.text())
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    assert.equal(warnings.length, 0)
+  } finally {
+    await server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('async config scan results are discarded after the file is unlinked', async () => {
+  const dir = await makeProject()
+  try {
+    const file = path.join(dir, 'src', 'main.jsx')
+    await writeFile(
+      file,
+      `import { icon } from 'material-symbols-baseline'
+export const a = icon('bad_one')
+`,
+    )
+    const warnings = []
+    const logger = { warn: (m) => warnings.push(String(m)), info: () => {}, error: () => {} }
+    const plugins = await fontReducer({
+      root: 'src',
+      logLevel: 'warn',
+      scan: (s) => s.files('**/*.jsx', s.call('material-symbols-baseline', 'icon').arg(0)),
+    })
+    const [prePlugin] = plugins
+    prePlugin.configResolved({ root: dir, logger, base: '/', command: 'serve' })
+    let releaseResolve
+    const gate = new Promise((resolve) => { releaseResolve = resolve })
+    let markCalled
+    const called = new Promise((resolve) => { markCalled = resolve })
+    const handlers = {}
+    const fakeServer = {
+      middlewares: { use: () => {} },
+      watcher: { on: (event, fn) => { handlers[event] = fn } },
+      httpServer: { on: () => {} },
+      environments: {
+        client: {
+          pluginContainer: {
+            resolveId: async (specifier) => {
+              if (specifier !== 'material-symbols-baseline') return null
+              markCalled()
+              await gate
+              return { id: path.join(dir, 'node_modules', 'material-symbols-baseline', 'src', 'index.js') }
+            },
+          },
+        },
+      },
+    }
+    prePlugin.configureServer(fakeServer)
+    await called
+    await rm(file)
+    handlers.unlink(file)
+    releaseResolve()
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    assert.ok(!warnings.some((line) => line.includes('bad_one')))
+    prePlugin.closeBundle()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('probe hits replace cache-busted keys and diagnose same-location icon changes', async () => {
+  const dir = await makeProject()
+  try {
+    const file = path.join(dir, 'src', 'main.jsx')
+    const plugins = await fontReducer({ root: 'src', logLevel: 'warn' })
+    const [prePlugin] = plugins
+    const warnings = []
+    const logger = { warn: (m) => warnings.push(String(m)), info: () => {}, error: () => {} }
+    prePlugin.configResolved({ root: dir, logger, base: '/', command: 'serve' })
+    const context = {
+      resolve: async (specifier) =>
+        specifier === 'material-symbols-baseline' ? path.join(repoRoot, 'src', 'icon.js') : null,
+    }
+    const code = (name) => `import { icon } from 'material-symbols-baseline'\nexport const a = icon('${name}')\n`
+    await prePlugin.transform.call(context, code('bad_one'), `${file}?v=1`)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 1)
+    await prePlugin.transform.call(context, code('bad_one'), `${file}?t=1234567890123`)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 1)
+    await prePlugin.transform.call(context, code('bad_two'), `${file}?v=2`)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 1)
+    assert.equal(warnings.filter((line) => line.includes('"bad_two"')).length, 1)
+    prePlugin.closeBundle()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('dev watcher rescans scanned files when an imported dependency changes', async () => {
+  const dir = await makeProject()
+  try {
+    const app = path.join(dir, 'src', 'App.jsx')
+    const props = path.join(dir, 'src', 'props.js')
+    await writeFile(props, `export const p = { id: 'bad_one' }\n`)
+    await writeFile(
+      app,
+      `import { p } from './props.js'
+export const a = <Icon {...p} />
+`,
+    )
+    const warnings = []
+    const logger = { warn: (m) => warnings.push(String(m)), info: () => {}, error: () => {} }
+    const plugins = await fontReducer({
+      root: 'src',
+      logLevel: 'warn',
+      scan: (s) => s.files('**/*.jsx', s.jsx('Icon').attr('id')),
+    })
+    const [prePlugin] = plugins
+    prePlugin.configResolved({ root: dir, logger, base: '/', command: 'serve' })
+    const handlers = {}
+    const fakeServer = {
+      middlewares: { use: () => {} },
+      watcher: { on: (event, fn) => { handlers[event] = fn } },
+      httpServer: { on: () => {} },
+      environments: {
+        client: {
+          pluginContainer: {
+            resolveId: async (specifier, importer) => {
+              if (specifier !== './props.js') return null
+              return { id: path.join(path.dirname(importer), 'props.js') }
+            },
+          },
+        },
+      },
+    }
+    prePlugin.configureServer(fakeServer)
+    await waitFor(() => warnings.some((line) => line.includes('"bad_one"')))
+    assert.ok(
+      warnings.some((line) =>
+        line.includes('"bad_one" is not a known icon name for variant "outlined"'),
+      ),
+    )
+    warnings.length = 0
+    await writeFile(props, `export const p = { id: 'bad_two' }\n`)
+    handlers.change(props)
+    await waitFor(() => warnings.some((line) => line.includes('"bad_two"')))
+    assert.ok(
+      warnings.some((line) =>
+        line.includes('"bad_two" is not a known icon name for variant "outlined"'),
+      ),
+    )
+    warnings.length = 0
+    await rm(props)
+    handlers.unlink(props)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.ok(!warnings.some((line) => line.includes('"bad_two"')))
+    prePlugin.closeBundle()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('middleware mode server close clears the pending diagnostics flush', async () => {
+  const dir = await makeProject()
+  try {
+    await writeFile(
+      path.join(dir, 'src', 'main.jsx'),
+      `import { icon } from 'material-symbols-baseline'
+export const a = icon('bad_one')
+`,
+    )
+    const warnings = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: () => {},
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+    }
+    const server = await createServer({
+      root: dir,
+      configFile: false,
+      logLevel: 'silent',
+      customLogger: logger,
+      server: { middlewareMode: true, hmr: false, watch: null },
+      plugins: [fontReducer({ root: 'src', logLevel: 'warn' })],
+    })
+    const result = await server.transformRequest('/src/main.jsx')
+    assert.ok(result)
+    await server.close()
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    assert.deepEqual(warnings, [])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('cached style modules that imported package fonts are re-transformed', async () => {
+  const dir = await makeProject()
+  try {
+    const plugins = await fontReducer({ root: 'src', logLevel: 'warn' })
+    const [prePlugin, cssPlugin] = plugins
+    const logger = { warn: () => {}, info: () => {}, error: () => {} }
+    prePlugin.configResolved({ root: dir, logger, base: '/', command: 'build' })
+    const css = `@font-face { font-family: "Material Symbols Baseline Outlined"; src: url("__VITE_ASSET__2a8f3b1c__") format("woff2"); }`
+    await cssPlugin.transform.call({}, css, '/p/src/a.css')
+    assert.equal(cssPlugin.shouldTransformCachedModule({ id: '/p/src/a.css' }), true)
+    assert.equal(cssPlugin.shouldTransformCachedModule({ id: '/p/src/other.css' }), null)
+    await cssPlugin.transform.call({}, '.a{color:red}', '/p/src/a.css')
+    assert.equal(cssPlugin.shouldTransformCachedModule({ id: '/p/src/a.css' }), null)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('build rounds diagnose the current unknown icon at the same location', async () => {
+  const dir = await makeProject()
+  try {
+    const main = path.join(dir, 'src', 'main.jsx')
+    const warnings = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: () => {},
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+    }
+    const plugins = await fontReducer({ root: 'src', logLevel: 'warn' })
+    const code = (name) => `import 'material-symbols-baseline/outlined.css'
+import { icon } from 'material-symbols-baseline'
+export const a = icon('${name}')
+`
+    await writeFile(main, code('bad_one'))
+    await build({ root: dir, logLevel: 'silent', customLogger: logger, plugins })
+    assert.ok(warnings.some((line) => line.includes('"bad_one"')))
+    warnings.length = 0
+    await writeFile(main, code('bad_two'))
+    await build({ root: dir, logLevel: 'silent', customLogger: logger, plugins })
+    assert.ok(warnings.some((line) => line.includes('"bad_two"')))
+    assert.ok(!warnings.some((line) => line.includes('"bad_one"')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('build counts icons from every inline module script in HTML', async () => {
+  const dir = await makeProject()
+  try {
+    await writeFile(
+      path.join(dir, 'index.html'),
+      `<!doctype html><html><body>
+<script type="module">
+import 'material-symbols-baseline/outlined.css'
+import { icon } from 'material-symbols-baseline'
+globalThis.a = icon('home')
+</script>
+<script type="module">
+import { icon } from 'material-symbols-baseline'
+globalThis.b = icon('search')
+</script>
+</body></html>
+`,
+    )
+    const warnings = []
+    const infos = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+      infoOnce: (m) => infos.push(String(m)),
+    }
+    await build({
+      root: dir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins: [fontReducer({ root: 'src', logLevel: 'info' })],
+    })
+    assert.equal(warnings.length, 0)
+    assert.ok(infos.some((line) => line.includes('variant "outlined": 2 icon(s), 0 fallback count(s).')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('concurrent SFC sub-request probes keep independent hits and parent changes invalidate them', async () => {
+  const dir = await makeProject()
+  try {
+    const file = path.join(dir, 'src', 'App.vue')
+    await writeFile(file, `<template><div /></template>\n`)
+    const warnings = []
+    const logger = { warn: (m) => warnings.push(String(m)), info: () => {}, error: () => {} }
+    const plugins = await fontReducer({ root: 'src', logLevel: 'warn' })
+    const [prePlugin] = plugins
+    prePlugin.configResolved({ root: dir, logger, base: '/', command: 'serve' })
+    let release
+    let gate = new Promise((resolve) => { release = resolve })
+    const handlers = {}
+    const fakeServer = {
+      middlewares: { use: () => {} },
+      watcher: { on: (event, fn) => { handlers[event] = fn } },
+      httpServer: { on: () => {} },
+      environments: {
+        client: {
+          pluginContainer: {
+            resolveId: async (specifier) => {
+              if (specifier !== 'material-symbols-baseline') return null
+              await gate
+              return { id: path.join(repoRoot, 'src', 'icon.js') }
+            },
+          },
+        },
+      },
+    }
+    prePlugin.configureServer(fakeServer)
+    const code = (name) => `import { icon } from 'material-symbols-baseline'\nexport const a = icon('${name}')\n`
+    const script = prePlugin.transform.call({}, code('bad_script'), `${file}?vue&type=script&lang.ts`)
+    const setup = prePlugin.transform.call(
+      {},
+      code('bad_setup'),
+      `${file}?vue&type=script&setup=true&lang.ts`,
+    )
+    release()
+    await Promise.all([script, setup])
+    await waitFor(() => warnings.some((line) => line.includes('"bad_script"')))
+    await waitFor(() => warnings.some((line) => line.includes('"bad_setup"')))
+    assert.equal(warnings.filter((line) => line.includes('"bad_script"')).length, 1)
+    assert.equal(warnings.filter((line) => line.includes('"bad_setup"')).length, 1)
+    gate = new Promise((resolve) => { release = resolve })
+    const afterChange = prePlugin.transform.call(
+      {},
+      code('bad_after_change'),
+      `${file}?vue&type=script&lang.ts&v=2`,
+    )
+    handlers.change(file)
+    release()
+    await afterChange
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.ok(!warnings.some((line) => line.includes('"bad_after_change"')))
+    prePlugin.closeBundle()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('initial dev scan skips files removed by the watcher and continues with the batch', async () => {
+  const dir = await makeProject()
+  try {
+    const first = path.join(dir, 'src', 'a.jsx')
+    const removed = path.join(dir, 'src', 'b.jsx')
+    const last = path.join(dir, 'src', 'c.jsx')
+    const code = (name) => `import { icon } from 'material-symbols-baseline'\nexport const a = icon('${name}')\n`
+    await writeFile(first, code('home'))
+    await writeFile(removed, code('bad_b'))
+    await writeFile(last, code('bad_c'))
+    const warnings = []
+    const logger = { warn: (m) => warnings.push(String(m)), info: () => {}, error: () => {} }
+    const plugins = await fontReducer({
+      root: 'src',
+      logLevel: 'warn',
+      scan: (s) => s.files('**/*.jsx', s.call('material-symbols-baseline', 'icon').arg(0)),
+    })
+    const [prePlugin] = plugins
+    prePlugin.configResolved({ root: dir, logger, base: '/', command: 'serve' })
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    let markCalled
+    const called = new Promise((resolve) => { markCalled = resolve })
+    const handlers = {}
+    const fakeServer = {
+      middlewares: { use: () => {} },
+      watcher: { on: (event, fn) => { handlers[event] = fn } },
+      httpServer: { on: () => {} },
+      environments: {
+        client: {
+          pluginContainer: {
+            resolveId: async (specifier) => {
+              if (specifier !== 'material-symbols-baseline') return null
+              markCalled()
+              await gate
+              return { id: path.join(repoRoot, 'src', 'icon.js') }
+            },
+          },
+        },
+      },
+    }
+    prePlugin.configureServer(fakeServer)
+    await called
+    await rm(removed)
+    handlers.unlink(removed)
+    release()
+    await waitFor(() => warnings.some((line) => line.includes('"bad_c"')))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.ok(!warnings.some((line) => line.includes('ENOENT')))
+    assert.ok(!warnings.some((line) => line.includes('failed to scan configured files')))
+    assert.ok(!warnings.some((line) => line.includes('"bad_b"')))
+    prePlugin.closeBundle()
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

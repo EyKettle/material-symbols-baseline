@@ -7,7 +7,8 @@ import { parseCss, matchCssRules } from '../src/scanner/css.js'
 import { analyzeModule } from '../src/scanner/module-info.js'
 import { matchCallRules } from '../src/scanner/call.js'
 import { setModuleInfoResolver } from '../src/scanner/resolution.js'
-import { parseRequestId, stripQuery } from '../src/scanner/request-id.js'
+import { parseRequestId, probeKeyFor, stripQuery } from '../src/scanner/request-id.js'
+import { createDiagnostics } from '../src/diagnostics.js'
 import { isWithinDir, relativePath, sameFile, toPosixPath } from '../src/paths.js'
 import { normalizeOptions } from '../src/options.js'
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
@@ -411,6 +412,55 @@ test('request ids keep SFC script language suffixes and strip queries', () => {
   assert.deepEqual(parseRequestId('/p/a.mjs?import&v=abc'), { file: '/p/a.mjs', ext: '.mjs' })
   assert.equal(stripQuery('/p/a.ts?v=1&lang.ts'), '/p/a.ts')
   assert.equal(stripQuery('/p/a.ts'), '/p/a.ts')
+})
+
+test('probe keys strip cache busting queries and keep SFC sub-request markers', () => {
+  const mainFile = toPosixPath(path.resolve('/p/src/main.jsx'))
+  const vueFile = toPosixPath(path.resolve('/p/App.vue'))
+  const htmlFile = toPosixPath(path.resolve('/p/index.html'))
+  assert.equal(probeKeyFor('/p/src/main.jsx'), mainFile)
+  assert.equal(probeKeyFor('/p/src/main.jsx?v=abc123'), mainFile)
+  assert.equal(probeKeyFor('/p/src/main.jsx?t=1700000000000'), mainFile)
+  assert.equal(probeKeyFor('/p/src/main.jsx?import&v=abc'), mainFile)
+  assert.equal(probeKeyFor('/p/src/main.jsx?direct&t=123'), mainFile)
+  assert.equal(probeKeyFor('/p/src/main.jsx?v=1&v=2'), mainFile)
+  assert.equal(probeKeyFor('/p//src/./main.jsx?v=1'), mainFile)
+  assert.equal(
+    probeKeyFor('/p/App.vue?vue&type=script&lang.ts&t=123'),
+    `${vueFile}?lang.ts&type=script&vue`,
+  )
+  assert.equal(
+    probeKeyFor('/p/App.vue?vue&type=style&index=0&lang.css'),
+    `${vueFile}?index=0&lang.css&type=style&vue`,
+  )
+  assert.equal(
+    probeKeyFor('/p/index.html?html-proxy&index=0.js'),
+    `${htmlFile}?html-proxy&index=0.js`,
+  )
+  assert.notEqual(
+    probeKeyFor('/p/App.vue?vue&type=script&lang.ts'),
+    probeKeyFor('/p/App.vue?vue&type=script&setup=true&lang.ts'),
+  )
+})
+
+test('diagnostics dedupe by error identity and reset per build session', () => {
+  const warnings = []
+  const logger = { warn: (message) => warnings.push(String(message)), info: () => {} }
+  const diagnostics = createDiagnostics({ logger, logLevel: 'warn', warnings: true })
+  const loc = { file: '/p/a.jsx', line: 3, column: 5 }
+  const unknown = (name, variant) => `"${name}" is not a known icon name for variant "${variant}"; not counted.`
+  diagnostics.warn('unknown-literal', unknown('bad_one', 'outlined'), loc)
+  diagnostics.warn('unknown-literal', unknown('bad_one', 'outlined'), loc)
+  assert.equal(warnings.length, 1)
+  diagnostics.warn('unknown-literal', unknown('bad_two', 'outlined'), loc)
+  assert.equal(warnings.length, 2)
+  diagnostics.warn('unknown-literal', unknown('bad_one', 'sharp'), loc)
+  assert.equal(warnings.length, 3)
+  diagnostics.warn('unknown-literal', unknown('bad_two', 'outlined'), { file: '/p/a.jsx', line: 9, column: 1 })
+  assert.equal(warnings.length, 4)
+  diagnostics.reset()
+  diagnostics.warn('unknown-literal', unknown('bad_two', 'outlined'), loc)
+  assert.equal(warnings.length, 5)
 })
 
 test('path identity follows symlinks and POSIX separators', async () => {

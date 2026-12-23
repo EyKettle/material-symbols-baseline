@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import valueParser from 'postcss-value-parser'
 import {
   PACKAGE_DIR,
@@ -20,7 +21,7 @@ import {
   scanFile,
 } from './scanner/index.js'
 import { parseCss } from './scanner/css.js'
-import { parseRequestId, stripQuery } from './scanner/request-id.js'
+import { parseRequestId, probeKeyFor, stripQuery } from './scanner/request-id.js'
 import { clearRealPathCache, isWithinDir, relativePath, sameFile, toPosixPath } from './paths.js'
 import {
   clearModuleInfoCache,
@@ -44,6 +45,22 @@ function isExternalId(id) {
   if (!id || id.startsWith('\0')) return true
   if (/^[a-zA-Z]:[\\/]/.test(id)) return false
   return /^[a-z]+:/i.test(id)
+}
+
+function resolvedFilePath(resolved) {
+  if (!resolved) return null
+  let id = typeof resolved === 'string' ? resolved : resolved.id
+  if (!id || id.startsWith('\0')) return null
+  if (id.startsWith('file:')) {
+    try {
+      id = fileURLToPath(id.replace(/\?.*$/, ''))
+    } catch {
+      return null
+    }
+  } else if (!/^[a-zA-Z]:[\\/]/.test(id) && /^[a-z]+:/i.test(id)) {
+    return null
+  }
+  return toPosixPath(id.replace(/\?.*$/, ''))
 }
 
 function fontUrlFor(base, fileName, fromDir) {
@@ -74,7 +91,7 @@ function fontFamilyName(value) {
   return parts.join(' ').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
-function rewriteFontFaces(code, { config, importedVariants, staleRefIds, onVariantImported }) {
+function rewriteFontFaces(code, { config }) {
   let root
   try {
     root = parseCss(code)
@@ -82,12 +99,15 @@ function rewriteFontFaces(code, { config, importedVariants, staleRefIds, onVaria
     return null
   }
   let changed = false
+  const variants = new Set()
+  const refIds = new Set()
   root.walkAtRules(/^font-face$/i, (atRule) => {
     let variant = null
     atRule.walkDecls(/^font-family$/i, (decl) => {
       if (variant === null) variant = VARIANT_BY_FAMILY.get(fontFamilyName(decl.value)) ?? null
     })
     if (!variant) return
+    variants.add(variant)
     atRule.walkDecls(/^src$/i, (decl) => {
       const parsed = valueParser(decl.value)
       let declChanged = false
@@ -99,7 +119,7 @@ function rewriteFontFaces(code, { config, importedVariants, staleRefIds, onVaria
           replacement = devFontUrl(config, variant)
         } else {
           const assetMatch = raw.match(VITE_ASSET_RE)
-          if (assetMatch) staleRefIds.add(assetMatch[1])
+          if (assetMatch) refIds.add(assetMatch[1])
           replacement = buildFontToken(variant)
         }
         node.nodes = [{ type: 'string', quote: '"', value: replacement }]
@@ -110,12 +130,8 @@ function rewriteFontFaces(code, { config, importedVariants, staleRefIds, onVaria
         changed = true
       }
     })
-    if (!importedVariants.has(variant)) {
-      importedVariants.add(variant)
-      onVariantImported?.(variant)
-    }
   })
-  return changed ? root.toString() : null
+  return { code: changed ? root.toString() : null, variants, refIds }
 }
 
 function variantNotInUseMessage(variant) {
@@ -129,44 +145,81 @@ export default function fontReducer(userOptions) {
   let scanRoot = null
   let entries = []
   let scanEnabled = false
-  const configHitsByFile = new Map()
-  const probeHitsByFile = new Map()
-  const importedVariants = new Set()
-  const staleRefIds = new Set()
   let devTimer = null
   let devServer = null
+  let devClosed = false
+  const configHitsByFile = new Map()
+  const probeHitsByFile = new Map()
+  const buildModuleVariants = new Map()
+  const buildModuleRefs = new Map()
+  const everFontModules = new Set()
+  const depsByScanned = new Map()
+  const dependentsByDep = new Map()
+  const scanGenerations = new Map()
+  const fileGenerations = new Map()
+  const probeGenerations = new Map()
 
-  function inUseVariants() {
-    return new Set([...importedVariants, ...options.variants])
+  function resetSessionState() {
+    if (devTimer) {
+      clearTimeout(devTimer)
+      devTimer = null
+    }
+    devServer = null
+    devClosed = false
+    configHitsByFile.clear()
+    probeHitsByFile.clear()
+    buildModuleVariants.clear()
+    buildModuleRefs.clear()
+    everFontModules.clear()
+    depsByScanned.clear()
+    dependentsByDep.clear()
+    scanGenerations.clear()
+    fileGenerations.clear()
+    probeGenerations.clear()
+  }
+
+  function bumpGeneration(generations, file) {
+    const next = (generations.get(file) ?? 0) + 1
+    generations.set(file, next)
+    return next
+  }
+
+  function isCurrentGeneration(generations, file, generation) {
+    return generations.get(file) === generation
   }
 
   function hitLoc(hit) {
     return { file: hit.file, line: hit.loc?.line ?? 1, column: hit.loc?.column ?? 1 }
   }
 
-  function warnVariantResult(hit) {
-    if (!hit.variantWarn) return
-    const suffix =
-      hit.variantWarn.category === 'invalid-variant'
-        ? 'icon ignored'
-        : 'counted in all in-use variants'
-    diagnostics.warn(
-      hit.variantWarn.category,
-      `${hit.variantWarn.detail}; ${suffix}.`,
-      hitLoc(hit),
-    )
+  function positionKey(hit) {
+    const value = hit.rule?.value
+    if (!value) return ''
+    if (value.type === 'attr') return `attr:${value.name}`
+    if (value.type === 'text') return 'text'
+    if (value.type === 'property') return `property:${String(value.name).toLowerCase()}`
+    if (value.type === 'arg') return `arg:${value.index}`
+    return ''
   }
 
   function hitKey(hit) {
     const loc = hitLoc(hit)
-    return `${loc.file}:${loc.line}:${loc.column}|${hit.variant ?? ''}`
+    return [
+      loc.file,
+      loc.line,
+      loc.column,
+      hit.variant ?? '',
+      JSON.stringify(hit.value ?? null),
+      hit.nonStatic ? 'non-static' : 'static',
+      positionKey(hit),
+    ].join('|')
   }
 
   /**
-   * Merge hits from all scan sources by their result (call site and variant),
-   * so one reference seen by both the config scan and the built-in probe is
-   * counted and warned once. A resolved hit wins over an unresolved fallback
-   * at the same site.
+   * Merge hits from all scan sources by their result (reference position and
+   * variant), so one reference seen by both the config scan and the built-in
+   * probe is counted and warned once. A resolved hit wins over an unresolved
+   * fallback at the same reference.
    */
   function dedupeHits(hits) {
     const merged = new Map()
@@ -184,82 +237,133 @@ export default function fontReducer(userOptions) {
     return [...merged.values()]
   }
 
+  function collectHits() {
+    const hits = []
+    for (const list of configHitsByFile.values()) hits.push(...list)
+    for (const list of probeHitsByFile.values()) hits.push(...list)
+    return hits
+  }
+
+  function collectBuildHits(currentIds) {
+    const hits = []
+    for (const list of configHitsByFile.values()) hits.push(...list)
+    for (const [id, list] of probeHitsByFile) {
+      if (currentIds.has(id)) hits.push(...list)
+    }
+    return hits
+  }
+
+  function warnVariantResult(hit) {
+    if (!hit.variantWarn) return
+    const suffix =
+      hit.variantWarn.category === 'invalid-variant'
+        ? 'icon ignored'
+        : 'counted in all in-use variants'
+    diagnostics.warn(
+      hit.variantWarn.category,
+      `${hit.variantWarn.detail}; ${suffix}.`,
+      hitLoc(hit),
+    )
+  }
+
   /**
-   * Classify collected hits for one in-use variant set.
-   * Emits warnings for invalid/non-static values, unknown literals, unresolved
-   * resolution fallbacks and variants not in use; calls onCount for each counted
-   * (variant, name) pair.
+   * Emit diagnostics that depend only on the hit itself, never on the in-use
+   * variant set: variant source warnings, non-static values, resolution
+   * fallbacks and unknown icon literals.
    */
-  async function classifyHits(hits, inUse, onCount) {
-    for (const hit of dedupeHits(hits)) {
-      warnVariantResult(hit)
-      if (hit.variant === null) continue
-      const variants = hit.variant === 'all' ? [...inUse] : [hit.variant]
-
-      if (hit.nonStatic) {
-        diagnostics.warn(
-          'non-static-value',
-          'icon name is not a static string literal; icon not counted. Use a string literal.',
-          hitLoc(hit),
-        )
-        if (hit.resolution?.state === 'unresolved') {
-          diagnostics.warn(
-            'import-resolution-failure',
-            `could not resolve call target to ${PACKAGE_NAME}; icon not counted.`,
-            hitLoc(hit),
-          )
-        }
-        continue
-      }
-
+  async function reportHitDiagnostics(hit) {
+    warnVariantResult(hit)
+    if (hit.variant === null) return
+    if (hit.nonStatic) {
+      diagnostics.warn(
+        'non-static-value',
+        'icon name is not a static string literal; icon not counted. Use a string literal.',
+        hitLoc(hit),
+      )
       if (hit.resolution?.state === 'unresolved') {
         diagnostics.warn(
           'import-resolution-failure',
-          `could not resolve call target to ${PACKAGE_NAME}; counted "${hit.value}" as a fallback.`,
+          `could not resolve call target to ${PACKAGE_NAME}; icon not counted.`,
           hitLoc(hit),
         )
       }
-
-      for (const variant of variants) {
-        if (!inUse.has(variant)) {
-          onCount({ kind: 'not-in-use', hit, variant })
-          continue
-        }
-        const data = await loadIconData(variant)
-        if (!Object.prototype.hasOwnProperty.call(data, hit.value)) {
-          diagnostics.warn(
-            'unknown-literal',
-            `"${hit.value}" is not a known icon name for variant "${variant}"; not counted.`,
-            hitLoc(hit),
-          )
-          continue
-        }
-        onCount({
-          kind: 'count',
-          hit,
-          variant,
-          name: hit.value,
-          fallback: hit.resolution?.state === 'unresolved',
-        })
+      return
+    }
+    if (hit.resolution?.state === 'unresolved') {
+      diagnostics.warn(
+        'import-resolution-failure',
+        `could not resolve call target to ${PACKAGE_NAME}; counted "${hit.value}" as a fallback.`,
+        hitLoc(hit),
+      )
+    }
+    const variants = hit.variant === 'all' ? VARIANTS : [hit.variant]
+    for (const variant of variants) {
+      const data = await loadIconData(variant)
+      if (!Object.prototype.hasOwnProperty.call(data, hit.value)) {
+        diagnostics.warn(
+          'unknown-literal',
+          `"${hit.value}" is not a known icon name for variant "${variant}"; not counted.`,
+          hitLoc(hit),
+        )
       }
     }
   }
 
-  function scheduleDevFlush() {
-    if (devTimer) clearTimeout(devTimer)
-    devTimer = setTimeout(async () => {
-      devTimer = null
-      const inUse = inUseVariants()
-      const hits = []
-      for (const list of configHitsByFile.values()) hits.push(...list)
-      for (const list of probeHitsByFile.values()) hits.push(...list)
-      await classifyHits(hits, inUse, (event) => {
-        if (event.kind === 'not-in-use') {
-          diagnostics.warn('variant-not-in-use', variantNotInUseMessage(event.variant), hitLoc(event.hit))
+  /**
+   * Classify hits against the build's complete in-use variant set: count known
+   * icons per in-use variant and warn for variants not in use.
+   */
+  async function countBuildHits(hits, inUse) {
+    const counts = new Map()
+    const fallbacks = new Map()
+    for (const variant of VARIANTS) {
+      counts.set(variant, new Set())
+      fallbacks.set(variant, 0)
+    }
+    for (const hit of hits) {
+      if (hit.variant === null) continue
+      if (hit.nonStatic) continue
+      const variants = hit.variant === 'all' ? [...inUse] : [hit.variant]
+      for (const variant of variants) {
+        if (!inUse.has(variant)) {
+          diagnostics.warn('variant-not-in-use', variantNotInUseMessage(variant), hitLoc(hit))
+          continue
         }
+        const data = await loadIconData(variant)
+        if (!Object.prototype.hasOwnProperty.call(data, hit.value)) continue
+        counts.get(variant).add(hit.value)
+        if (hit.resolution?.state === 'unresolved') {
+          fallbacks.set(variant, fallbacks.get(variant) + 1)
+        }
+      }
+    }
+    return { counts, fallbacks }
+  }
+
+  function scheduleDevFlush() {
+    if (config?.command !== 'serve' || devClosed) return
+    if (devTimer) clearTimeout(devTimer)
+    devTimer = setTimeout(() => {
+      devTimer = null
+      flushDevDiagnostics().catch((error) => {
+        if (devClosed) return
+        diagnostics.warn(
+          'scan-error',
+          `failed to report scan diagnostics: ${error?.message ?? String(error)}`,
+          null,
+        )
       })
     }, 300)
     devTimer.unref?.()
+  }
+
+  async function flushDevDiagnostics() {
+    if (devClosed) return
+    const hits = dedupeHits(collectHits())
+    for (const hit of hits) {
+      if (devClosed) return
+      await reportHitDiagnostics(hit)
+    }
   }
 
   function resolveWithServer(server, specifier, importer) {
@@ -292,24 +396,39 @@ export default function fontReducer(userOptions) {
     }
   }
 
-  async function scanAndRecord(file, resolver, devMode) {
-    const posixFile = toPosixPath(file)
-    const hits = await scanFile({
-      file: posixFile,
-      entries,
-      root: scanRoot,
-      defaultVariant: options.defaultVariant,
-      resolver,
-      onParseError: (failedFile, error) => {
-        diagnostics.warn(
-          'parse-error',
-          `failed to parse ${failedFile}: ${error?.message ?? String(error)}`,
-          { file: failedFile, line: 1, column: 1 },
-        )
-      },
-    })
-    configHitsByFile.set(posixFile, hits)
-    if (devMode) scheduleDevFlush()
+  function refreshDependencies(scannedFile, deps) {
+    const previous = depsByScanned.get(scannedFile)
+    if (previous) {
+      for (const dep of previous) {
+        const set = dependentsByDep.get(dep)
+        if (!set) continue
+        set.delete(scannedFile)
+        if (set.size === 0) dependentsByDep.delete(dep)
+      }
+    }
+    if (deps.size === 0) {
+      depsByScanned.delete(scannedFile)
+      return
+    }
+    const next = new Set(deps)
+    depsByScanned.set(scannedFile, next)
+    for (const dep of next) {
+      let set = dependentsByDep.get(dep)
+      if (!set) {
+        set = new Set()
+        dependentsByDep.set(dep, set)
+      }
+      set.add(scannedFile)
+    }
+  }
+
+  function dependentsOf(file) {
+    const out = new Set()
+    for (const [dep, scanned] of dependentsByDep) {
+      if (!sameFile(dep, file)) continue
+      for (const scannedFile of scanned) out.add(scannedFile)
+    }
+    return out
   }
 
   function reportParseError(failedFile, error) {
@@ -318,6 +437,72 @@ export default function fontReducer(userOptions) {
       `failed to parse ${failedFile}: ${error?.message ?? String(error)}`,
       { file: failedFile, line: 1, column: 1 },
     )
+  }
+
+  async function scanAndRecord(file, resolver, devMode) {
+    const posixFile = toPosixPath(path.resolve(file))
+    const generation = bumpGeneration(scanGenerations, posixFile)
+    const collectDeps = config?.command === 'serve'
+    const deps = new Set()
+    const scanResolver = collectDeps
+      ? async (specifier, importer) => {
+          const resolved = await resolver(specifier, importer)
+          const depFile = resolvedFilePath(resolved)
+          if (depFile && !NODE_MODULES_RE.test(depFile) && !isWithinDir(depFile, PACKAGE_DIR)) {
+            deps.add(depFile)
+          }
+          return resolved
+        }
+      : resolver
+    let hits
+    try {
+      hits = await scanFile({
+        file: posixFile,
+        entries,
+        root: scanRoot,
+        defaultVariant: options.defaultVariant,
+        resolver: scanResolver,
+        onParseError: (failedFile, error) => {
+          if (devMode && devClosed) return
+          if (!isCurrentGeneration(scanGenerations, posixFile, generation)) return
+          reportParseError(failedFile, error)
+        },
+      })
+    } catch (error) {
+      if (!isCurrentGeneration(scanGenerations, posixFile, generation)) return
+      if (devMode && devClosed) return
+      if (devMode && error?.code === 'ENOENT') {
+        configHitsByFile.delete(posixFile)
+        deleteHitsByFile(configHitsByFile, posixFile)
+        refreshDependencies(posixFile, new Set())
+        return
+      }
+      if (devMode) {
+        diagnostics.warn(
+          'scan-error',
+          `failed to scan ${posixFile}: ${error?.message ?? String(error)}`,
+          null,
+        )
+        return
+      }
+      throw error
+    }
+    if (!isCurrentGeneration(scanGenerations, posixFile, generation)) return
+    if (devMode && devClosed) return
+    configHitsByFile.set(posixFile, hits)
+    if (collectDeps) refreshDependencies(posixFile, deps)
+    if (devMode) scheduleDevFlush()
+  }
+
+  function cleanupDev() {
+    if (devTimer) {
+      clearTimeout(devTimer)
+      devTimer = null
+    }
+    devClosed = true
+    devServer = null
+    clearModuleInfoCache()
+    clearRealPathCache()
   }
 
   const prePlugin = {
@@ -336,6 +521,9 @@ export default function fontReducer(userOptions) {
         logLevel: options.logLevel,
         warnings: options.warnings,
       })
+      resetSessionState()
+      entries = []
+      scanEnabled = false
       if (options.scan) {
         const builder = createScanBuilder()
         const result = options.scan(builder.s)
@@ -345,9 +533,18 @@ export default function fontReducer(userOptions) {
     },
 
     async buildStart() {
-      if (config?.command === 'build') staleRefIds.clear()
       clearModuleInfoCache()
       clearRealPathCache()
+      if (config?.command !== 'build') return
+      diagnostics?.reset()
+      configHitsByFile.clear()
+      buildModuleVariants.clear()
+      buildModuleRefs.clear()
+      depsByScanned.clear()
+      dependentsByDep.clear()
+      scanGenerations.clear()
+      fileGenerations.clear()
+      probeGenerations.clear()
       if (!scanEnabled) return
       const files = await resolveGlobFiles(entries, scanRoot)
       const resolver = (specifier, importer) => this.resolve(specifier, importer)
@@ -363,21 +560,35 @@ export default function fontReducer(userOptions) {
       const posixFile = toPosixPath(request.file)
       if (NODE_MODULES_RE.test(posixFile)) return null
       if (isWithinDir(request.file, PACKAGE_DIR)) return null
+      const sourceFile = toPosixPath(path.resolve(request.file))
+      const fileGeneration = fileGenerations.get(sourceFile) ?? 0
+      const requestKey = probeKeyFor(rawId)
+      const generation = bumpGeneration(probeGenerations, requestKey)
       const hits = await probeFile({
         file: request.file,
         ext: request.ext,
         code,
         defaultVariant: options.defaultVariant,
         resolver: (specifier, importer) => resolveSpecifier(this, specifier, importer),
-        onParseError: reportParseError,
+        onParseError: (failedFile, error) => {
+          if (config?.command === 'serve' && devClosed) return
+          if ((fileGenerations.get(sourceFile) ?? 0) !== fileGeneration) return
+          if (!isCurrentGeneration(probeGenerations, requestKey, generation)) return
+          reportParseError(failedFile, error)
+        },
       })
-      probeHitsByFile.set(rawId, hits)
+      if ((fileGenerations.get(sourceFile) ?? 0) !== fileGeneration) return null
+      if (!isCurrentGeneration(probeGenerations, requestKey, generation)) return null
+      if (config?.command === 'serve' && devClosed) return null
+      const key = config?.command === 'serve' ? requestKey : rawId
+      probeHitsByFile.set(key, hits)
       if (config?.command === 'serve') scheduleDevFlush()
       return null
     },
 
     configureServer(server) {
       devServer = server
+      devClosed = false
       server.middlewares.use((req, res, next) => {
         const match = DEV_ROUTE.exec(req.url ?? '')
         if (!match) return next()
@@ -397,9 +608,15 @@ export default function fontReducer(userOptions) {
       if (scanEnabled) {
         resolveGlobFiles(entries, scanRoot)
           .then(async (files) => {
-            for (const file of files) await scanAndRecord(file, resolver, true)
+            for (const file of files) {
+              if (devClosed) return
+              const posixFile = toPosixPath(path.resolve(file))
+              if (fileGenerations.has(posixFile)) continue
+              await scanAndRecord(file, resolver, true)
+            }
           })
           .catch((error) => {
+            if (devClosed) return
             diagnostics.warn('scan-error', `failed to scan configured files: ${error?.message ?? String(error)}`, null)
           })
       }
@@ -408,26 +625,37 @@ export default function fontReducer(userOptions) {
         clearRealPathCache()
         const resolved = toPosixPath(path.resolve(file))
         invalidateModuleInfo(resolved)
+        bumpGeneration(scanGenerations, resolved)
+        bumpGeneration(fileGenerations, resolved)
         if (removed) {
-          probeHitsByFile.delete(resolved)
           deleteHitsByFile(probeHitsByFile, resolved)
-          scheduleDevFlush()
+          configHitsByFile.delete(resolved)
+          deleteHitsByFile(configHitsByFile, resolved)
+          refreshDependencies(resolved, new Set())
+          const dependents = dependentsOf(resolved)
           if (scanEnabled) {
-            const relative = relativePath(scanRoot, resolved)
-            if (entries.some((entry) => entry.matcher(relative))) {
-              configHitsByFile.delete(resolved)
-              deleteHitsByFile(configHitsByFile, resolved)
+            for (const target of dependents) {
+              if (devClosed) return
+              await scanAndRecord(target, resolver, true)
             }
           }
           return
         }
-        if (!scanEnabled) return
-        const relative = relativePath(scanRoot, resolved)
-        if (!entries.some((entry) => entry.matcher(relative))) return
-        await scanAndRecord(resolved, resolver, true)
+        deleteHitsByFile(probeHitsByFile, resolved)
+        const targets = new Set()
+        if (scanEnabled) {
+          const relative = relativePath(scanRoot, resolved)
+          if (entries.some((entry) => entry.matcher(relative))) targets.add(resolved)
+        }
+        for (const dependent of dependentsOf(resolved)) targets.add(dependent)
+        for (const target of targets) {
+          if (devClosed) return
+          await scanAndRecord(target, resolver, true)
+        }
       }
       const safeHandle = (file, removed) => {
         handle(file, removed).catch((error) => {
+          if (devClosed) return
           diagnostics.warn('scan-error', `failed to rescan ${file}: ${error?.message ?? String(error)}`, null)
         })
       }
@@ -435,37 +663,46 @@ export default function fontReducer(userOptions) {
       server.watcher?.on('change', (file) => safeHandle(file, false))
       server.watcher?.on('unlink', (file) => safeHandle(file, true))
 
-      server.httpServer?.on('close', () => {
-        if (devTimer) clearTimeout(devTimer)
-        clearModuleInfoCache()
-        clearRealPathCache()
-      })
+      server.httpServer?.on('close', () => cleanupDev())
+    },
+
+    closeBundle() {
+      if (config?.command === 'serve') cleanupDev()
     },
 
     generateBundle: {
       order: 'post',
       async handler(_outputOptions, bundle) {
-        const inUse = inUseVariants()
-        const allHits = []
-        for (const list of configHitsByFile.values()) allHits.push(...list)
-        for (const list of probeHitsByFile.values()) allHits.push(...list)
-        const counts = new Map()
-        const fallbacks = new Map()
-        for (const variant of VARIANTS) {
-          counts.set(variant, new Set())
-          fallbacks.set(variant, 0)
+        const currentIds = new Set(this.getModuleIds())
+        for (const id of [...everFontModules]) {
+          if (!currentIds.has(id)) everFontModules.delete(id)
         }
-        await classifyHits(allHits, inUse, (event) => {
-          if (event.kind === 'not-in-use') {
-            diagnostics.warn('variant-not-in-use', variantNotInUseMessage(event.variant), hitLoc(event.hit))
-            return
+        const cssVariants = new Set()
+        for (const id of currentIds) {
+          const variants = buildModuleVariants.get(id)
+          if (variants) {
+            for (const variant of variants) cssVariants.add(variant)
           }
-          counts.get(event.variant).add(event.name)
-          if (event.fallback) fallbacks.set(event.variant, fallbacks.get(event.variant) + 1)
-        })
+        }
+        const inUse = new Set([...cssVariants, ...options.variants])
+        const hits = dedupeHits(collectBuildHits(currentIds))
+        for (const hit of hits) await reportHitDiagnostics(hit)
+        const { counts, fallbacks } = await countBuildHits(hits, inUse)
 
-        for (const refId of staleRefIds) {
-          const fileName = this.getFileName(refId)
+        const refIds = new Set()
+        for (const id of currentIds) {
+          const refs = buildModuleRefs.get(id)
+          if (refs) {
+            for (const refId of refs) refIds.add(refId)
+          }
+        }
+        for (const refId of refIds) {
+          let fileName
+          try {
+            fileName = this.getFileName(refId)
+          } catch {
+            continue
+          }
           if (fileName && bundle[fileName]) delete bundle[fileName]
         }
 
@@ -478,7 +715,7 @@ export default function fontReducer(userOptions) {
             loadIconData(variant),
           ])
           const source = await subsetFont(fontBytes, iconData, names)
-          if (importedVariants.has(variant)) {
+          if (cssVariants.has(variant)) {
             const referenceId = this.emitFile({
               type: 'asset',
               name: fontFileName(variant),
@@ -539,20 +776,29 @@ export default function fontReducer(userOptions) {
       return environment.name === 'client'
     },
 
+    shouldTransformCachedModule(options) {
+      if (config?.command !== 'build') return null
+      return everFontModules.has(options.id) ? true : null
+    },
+
     async transform(code, rawId) {
       if (config === null) return null
       if (!CSS_REQUEST_RE.test(rawId)) return null
       if (COMMONJS_PROXY_RE.test(rawId) || SPECIAL_QUERY_RE.test(rawId)) return null
-      const rewritten = rewriteFontFaces(code, {
-        config,
-        importedVariants,
-        staleRefIds,
-        onVariantImported: () => {
-          if (config.command === 'serve') scheduleDevFlush()
-        },
-      })
-      if (rewritten === null) return null
-      return { code: rewritten, map: null }
+      const result = rewriteFontFaces(code, { config })
+      if (config.command === 'build') {
+        if (!result || result.variants.size === 0) {
+          buildModuleVariants.delete(rawId)
+          buildModuleRefs.delete(rawId)
+          everFontModules.delete(rawId)
+        } else {
+          buildModuleVariants.set(rawId, result.variants)
+          buildModuleRefs.set(rawId, result.refIds)
+          everFontModules.add(rawId)
+        }
+      }
+      if (!result || result.code === null) return null
+      return { code: result.code, map: null }
     },
   }
 

@@ -6,16 +6,20 @@ export function createDiagnostics({ logger, logLevel, warnings }) {
 
   function warn(category, message, loc) {
     if (!warnings || !allowsWarn) return
-    const key = `${category}|${loc?.file ?? ''}:${loc?.line ?? ''}:${loc?.column ?? ''}`
+    const where = loc?.file ? `${loc.file}:${loc.line}:${loc.column}` : ''
+    const key = `${category}|${where}|${message}`
     if (seen.has(key)) return
     seen.add(key)
-    const where = loc?.file ? `${loc.file}:${loc.line}:${loc.column} ` : ''
-    logger.warn(`${PREFIX} ${where}${message}`)
+    logger.warn(`${PREFIX} ${where ? `${where} ` : ''}${message}`)
   }
 
   function info(message) {
     if (logLevel === 'info') logger.info(`${PREFIX} ${message}`)
   }
 
-  return { warn, info }
+  function reset() {
+    seen.clear()
+  }
+
+  return { warn, info, reset }
 }

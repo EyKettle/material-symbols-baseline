@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="app.title">Material Symbols 校准工作台</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main" data-i18n="app.skip">跳到主要内容</a>
+    <header class="page-header">
+      <div class="header-bar">
+        <h1 data-i18n="app.title">Material Symbols 校准工作台</h1>
+        <fieldset class="lang-switch">
+          <legend data-i18n="ui.language">界面语言</legend>
+          <label
+            ><input type="radio" name="ui-lang" value="zh-CN" checked /><span lang="zh-CN">中文</span></label
+          >
+          <label
+            ><input type="radio" name="ui-lang" value="en" /><span lang="en">English</span></label
+          >
+        </fieldset>
+      </div>
+      <p class="subtitle" data-i18n="app.subtitle">1em 归一化矢量显微镜 · 真实中英混排 DOM 沙盒 · 双模式参数解算与导出</p>
+      <p id="global-status" class="status" role="status" aria-live="polite" data-i18n="status.loadingMeta">正在加载元数据…</p>
+    </header>
+
+    <main id="main">
+      <section class="panel" id="microscope" aria-labelledby="microscope-title">
+        <h2 id="microscope-title" data-i18n="microscope.title">1. 归一化 1em 矢量显微镜</h2>
+        <div class="toolbar">
+          <fieldset class="choice-group">
+            <legend data-i18n="microscope.modeLegend">对比模式</legend>
+            <label class="choice">
+              <input type="radio" name="micro-mode" value="overlay" checked />
+              <span data-i18n="microscope.modeOverlay">半透明叠影</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="micro-mode" value="side" />
+              <span data-i18n="microscope.modeSide">并排</span>
+            </label>
+          </fieldset>
+
+          <div class="field">
+            <label for="latin-char" data-i18n="microscope.latinChar">英文参考字符</label>
+            <input
+              id="latin-char"
+              name="latin"
+              type="text"
+              value="A"
+              maxlength="1"
+              required
+              pattern="[^\s]"
+              autocomplete="off"
+              aria-describedby="latin-char-hint"
+            />
+            <div class="quick-buttons" role="group" aria-label="英文参考字符预设" data-i18n-aria-label="microscope.latinPreset">
+              <button type="button" data-latin-char="A">A</button>
+              <button type="button" data-latin-char="H">H</button>
+              <button type="button" data-latin-char="x">x</button>
+              <button type="button" data-latin-char="g">g</button>
+            </div>
+            <span id="latin-char-hint" class="hint" data-i18n="microscope.latinHint">单字符，例如 A / H / x / g</span>
+          </div>
+
+          <div class="field">
+            <label for="chinese-char" data-i18n="microscope.chineseChar">中文参考字符</label>
+            <input
+              id="chinese-char"
+              name="chinese"
+              type="text"
+              value="国"
+              maxlength="1"
+              required
+              pattern="[^\s]"
+              autocomplete="off"
+            />
+            <div class="quick-buttons" role="group" aria-label="中文参考字符预设" data-i18n-aria-label="microscope.chinesePreset">
+              <button type="button" data-chinese-char="国">国</button>
+              <button type="button" data-chinese-char="中">中</button>
+              <button type="button" data-chinese-char="永">永</button>
+              <button type="button" data-chinese-char="口">口</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="active-icon" data-i18n="microscope.activeIcon">对比图标</label>
+            <select id="active-icon"></select>
+            <span class="hint" data-i18n="microscope.activeIconHint">可在下方搜索并追加任意图标</span>
+          </div>
+
+          <div class="field">
+            <label for="reference-size" data-i18n="microscope.referenceSize">参考字号 (px)</label>
+            <input id="reference-size" type="number" min="1" max="512" step="1" value="64" required />
+            <span class="hint" data-i18n="microscope.referenceSizeHint">用于 em / 960 units / px 换算显示</span>
+          </div>
+        </div>
+
+        <div class="microscope-layout">
+          <div class="microscope-graphic">
+            <svg
+              id="microscope-svg"
+              viewBox="0 0 1100 760"
+              role="img"
+              aria-label="1em 归一化矢量对比显微镜" data-i18n-aria-label="microscope.svgAria"
+            ></svg>
+            <p class="hint" data-i18n="microscope.coordinateHint">坐标按 1em 归一化，基线位于 y = 0；数值正方向朝上。</p>
+          </div>
+
+          <div class="microscope-side">
+            <fieldset class="ruler-group">
+              <legend data-i18n="microscope.rulerLegend">精确标尺与参考线</legend>
+              <label class="check"
+                ><input id="ruler-baseline" type="checkbox" checked /><span data-i18n="microscope.rulerBaseline">基线 y = 0</span></label
+              >
+              <label class="check"
+                ><input id="ruler-cap" type="checkbox" checked /><span data-i18n="microscope.rulerCap">英文 cap-height</span></label
+              >
+              <label class="check"
+                ><input id="ruler-x" type="checkbox" checked /><span data-i18n="microscope.rulerX">英文 x-height</span></label
+              >
+              <label class="check"
+                ><input id="ruler-middle" type="checkbox" checked /><span data-i18n="microscope.rulerMiddle">0.5 × x-height（middle 锚线）</span></label
+              >
+              <label class="check"
+                ><input id="ruler-cjk" type="checkbox" checked /><span data-i18n="microscope.rulerCjk">汉字墨迹顶 / 底 / 中心线</span></label
+              >
+              <label class="check"
+                ><input id="ruler-icon-metrics" type="checkbox" checked /><span data-i18n="microscope.rulerIconMetrics">图标 ascent / descent</span></label
+              >
+              <label class="check"
+                ><input id="ruler-icon-ink" type="checkbox" checked /><span data-i18n="microscope.rulerIconInk">图标墨迹框与视觉中心线</span></label
+              >
+              <label class="check"
+                ><input id="ruler-em" type="checkbox" checked /><span data-i18n="microscope.rulerEm">1em 字身框</span></label
+              >
+              <label class="check"
+                ><input id="ruler-advance" type="checkbox" checked /><span data-i18n="microscope.rulerAdvance">advance 宽框</span></label
+              >
+            </fieldset>
+            <div id="micro-readout" class="readout" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="sandbox" aria-labelledby="sandbox-title">
+        <h2 id="sandbox-title" data-i18n="sandbox.title">2. 真实浏览器中英混排 DOM 沙盒</h2>
+
+        <div class="sandbox-controls">
+          <div class="field">
+            <label for="variant" data-i18n="sandbox.variant">字体变体</label>
+            <select id="variant"></select>
+          </div>
+
+          <fieldset class="axis-group">
+            <legend data-i18n="sandbox.axisLegend">可变轴（CSS font-variation-settings）</legend>
+            <div class="axis-row">
+              <label for="axis-fill" data-i18n="axis.fill">FILL</label>
+              <input id="axis-fill" type="range" min="0" max="1" step="0.01" value="0" />
+              <output id="axis-fill-out" for="axis-fill">0</output>
+            </div>
+            <div class="axis-row">
+              <label for="axis-grad" data-i18n="axis.grad">GRAD</label>
+              <input id="axis-grad" type="range" min="-50" max="200" step="1" value="0" />
+              <output id="axis-grad-out" for="axis-grad">0</output>
+            </div>
+            <div class="axis-row">
+              <label for="axis-opsz" data-i18n="axis.opsz">opsz</label>
+              <input id="axis-opsz" type="range" min="20" max="48" step="1" value="24" />
+              <output id="axis-opsz-out" for="axis-opsz">24</output>
+            </div>
+            <div class="axis-row">
+              <label for="axis-wght" data-i18n="axis.wght">wght</label>
+              <input id="axis-wght" type="range" min="100" max="700" step="1" value="400" />
+              <output id="axis-wght-out" for="axis-wght">400</output>
+            </div>
+          </fieldset>
+
+          <div class="field">
+            <label for="latin-font" data-i18n="sandbox.latinFont">英文参考字体</label>
+            <select id="latin-font"></select>
+          </div>
+          <div class="field">
+            <label for="chinese-font" data-i18n="sandbox.chineseFont">中文参考字体</label>
+            <select id="chinese-font"></select>
+          </div>
+
+          <div class="field upload-field">
+            <label for="font-upload" data-i18n="sandbox.uploadLabel">上传本地参考字体（.ttf / .otf / .ttc / .woff2）</label>
+            <input id="font-upload" type="file" accept=".ttf,.otf,.ttc,.woff2" aria-describedby="upload-hint" />
+            <span id="upload-hint" class="hint" data-i18n="sandbox.uploadHint">仅在内存中供本机调试，最大 32 MiB。</span>
+            <label for="font-index" data-i18n="sandbox.fontIndex">TTC 子字体索引</label>
+            <input id="font-index" type="number" min="0" max="65535" step="1" value="0" inputmode="numeric" />
+            <button id="upload-font-btn" type="button" data-i18n="sandbox.uploadButton">上传并选用</button>
+          </div>
+        </div>
+
+        <search class="icon-picker">
+          <div class="field">
+            <label for="icon-search" data-i18n="sandbox.searchLabel">搜索任意图标名</label>
+            <input id="icon-search" type="search" placeholder="例如 home / settings / arrow_forward" data-i18n-placeholder="sandbox.searchPlaceholder" autocomplete="off" />
+            <button id="icon-search-btn" type="button" data-i18n="sandbox.searchButton">搜索</button>
+          </div>
+          <div id="icon-results" class="chips" role="group" aria-label="搜索结果" data-i18n-aria-label="sandbox.iconResultsAria" aria-live="polite"></div>
+          <div id="preview-icons" class="chips" role="group" aria-label="当前预览与显微镜图标" data-i18n-aria-label="sandbox.previewIconsAria"></div>
+        </search>
+
+        <div class="custom-row">
+          <label for="custom-text"><span data-i18n="sandbox.customTextPrefix">自定义混排文案（用 </span><code data-i18n="sandbox.customTextCode">:图标名:</code><span data-i18n="sandbox.customTextSuffix"> 插入图标）</span></label>
+          <input
+            id="custom-text"
+            type="text"
+            maxlength="240"
+            value="点击 :home: 返回首页，或打开 :settings: 设置。"
+            autocomplete="off"
+          />
+          <button id="apply-custom-text" type="button" data-i18n="sandbox.applyCustomText">应用文案</button>
+        </div>
+
+        <div class="sandbox-stage-wrap">
+          <div id="sandbox-stage" class="sandbox-stage">
+            <div id="sandbox-samples" class="sandbox-samples" lang="zh-CN">
+              <article class="demo-block">
+                <h3 data-i18n="sample.buttonsHeading">按钮与菜单项</h3>
+                <div class="sample-buttons">
+                  <button class="sample-button" type="button" data-overlay-target>
+                    <span class="icon" aria-hidden="true">home</span><span class="sample-text">首页 Home</span>
+                  </button>
+                  <button class="sample-button" type="button" data-overlay-target>
+                    <span class="icon" aria-hidden="true">settings</span><span class="sample-text">设置 Settings</span>
+                  </button>
+                  <button class="sample-button" type="button" data-overlay-target>
+                    <span class="icon" aria-hidden="true">download</span><span class="sample-text">下载 Download</span>
+                  </button>
+                </div>
+              </article>
+
+              <article class="demo-block" lang="en">
+                <h3 data-i18n="sample.latinHeading">纯英文对照</h3>
+                <p class="sample-line" data-overlay-target>
+                  The quick brown fox jumps over the lazy dog. <span class="icon" aria-hidden="true">bolt</span>
+                  Settings and <span class="icon" aria-hidden="true">info</span> Info
+                </p>
+              </article>
+
+              <article class="demo-block">
+                <h3 data-i18n="sample.mixedHeading">中英混排正文</h3>
+                <p class="sample-line" data-overlay-target>
+                  使用 <span class="icon" aria-hidden="true">home</span> 返回首页，或打开
+                  <span class="icon" aria-hidden="true">settings</span> 设置并查看
+                  <span class="icon" aria-hidden="true">info</span> 信息。Line-height and icon baseline.
+                </p>
+              </article>
+
+              <article class="demo-block">
+                <h3 data-i18n="sample.listHeading">紧凑列表</h3>
+                <ul class="compact-list">
+                  <li data-overlay-target>
+                    <span class="icon" aria-hidden="true">search</span><span class="sample-text">搜索 Search</span>
+                  </li>
+                  <li data-overlay-target>
+                    <span class="icon" aria-hidden="true">favorite</span><span class="sample-text">收藏 Favorite</span>
+                  </li>
+                  <li data-overlay-target>
+                    <span class="icon" aria-hidden="true">person</span><span class="sample-text">账户 Account</span>
+                  </li>
+                </ul>
+              </article>
+
+              <article class="demo-block">
+                <h3 data-i18n="sample.sizesHeading">多字号阶梯</h3>
+                <div class="size-ladder">
+                  <div class="size-row">
+                    <span class="size-label">12px</span>
+                    <span class="size-sample" data-overlay-target style="font-size: 12px"
+                      ><span class="icon" aria-hidden="true">square</span> 中文 Aa <span class="icon" aria-hidden="true">info</span> Info</span
+                    >
+                  </div>
+                  <div class="size-row">
+                    <span class="size-label">14px</span>
+                    <span class="size-sample" data-overlay-target style="font-size: 14px"
+                      ><span class="icon" aria-hidden="true">square</span> 中文 Aa <span class="icon" aria-hidden="true">info</span> Info</span
+                    >
+                  </div>
+                  <div class="size-row">
+                    <span class="size-label">16px</span>
+                    <span class="size-sample" data-overlay-target style="font-size: 16px"
+                      ><span class="icon" aria-hidden="true">square</span> 中文 Aa <span class="icon" aria-hidden="true">info</span> Info</span
+                    >
+                  </div>
+                  <div class="size-row">
+                    <span class="size-label">20px</span>
+                    <span class="size-sample" data-overlay-target style="font-size: 20px"
+                      ><span class="icon" aria-hidden="true">square</span> 中文 Aa <span class="icon" aria-hidden="true">info</span> Info</span
+                    >
+                  </div>
+                  <div class="size-row">
+                    <span class="size-label">32px</span>
+                    <span class="size-sample" data-overlay-target style="font-size: 32px"
+                      ><span class="icon" aria-hidden="true">square</span> 中文 Aa <span class="icon" aria-hidden="true">info</span> Info</span
+                    >
+                  </div>
+                  <div class="size-row">
+                    <span class="size-label">64px</span>
+                    <span class="size-sample" data-overlay-target style="font-size: 64px"
+                      ><span class="icon" aria-hidden="true">square</span> 中文 Aa <span class="icon" aria-hidden="true">info</span> Info</span
+                    >
+                  </div>
+                </div>
+              </article>
+
+              <article class="demo-block">
+                <h3 data-i18n="sample.customHeading">自定义文案与预览图标</h3>
+                <p id="custom-sample" class="sample-line custom-sample" data-overlay-target></p>
+                <div id="preview-row" class="preview-row" aria-label="动态预览图标" data-i18n-aria-label="sandbox.previewRowAria"></div>
+              </article>
+            </div>
+            <div id="sandbox-overlay" class="sandbox-overlay" aria-hidden="true"></div>
+          </div>
+        </div>
+
+        <fieldset class="toggle-group">
+          <legend data-i18n="sandbox.overlayLegend">叠加标尺</legend>
+          <label class="check"
+            ><input id="show-line-boxes" type="checkbox" checked /><span data-i18n="sandbox.showLineBoxes">真实 DOM 行盒框</span></label
+          >
+          <label class="check"
+            ><input id="show-icon-boxes" type="checkbox" checked /><span data-i18n="sandbox.showIconBoxes">图标盒框</span></label
+          >
+          <label class="check"
+            ><input id="show-baselines" type="checkbox" checked /><span data-i18n="sandbox.showBaselines">真实 CSS 基线</span></label
+          >
+        </fieldset>
+      </section>
+
+      <section class="panel" id="parameters" aria-labelledby="parameters-title">
+        <h2 id="parameters-title" data-i18n="parameters.title">3. 双模式参数调整与导出</h2>
+
+        <div class="preset-row" role="group" aria-label="参数预设" data-i18n-aria-label="parameters.presetGroupAria">
+          <button type="button" data-preset="baseline" data-i18n="parameters.presetBaseline">当前 0.1.1 基线</button>
+          <button type="button" data-preset="upstream" data-i18n="parameters.presetUpstream">原始上游未修正</button>
+          <button type="button" data-preset="cjk" data-i18n="parameters.presetCjk">汉字视觉等高参考</button>
+          <button type="button" data-preset="custom" data-i18n="parameters.presetCustom">当前自定义参数</button>
+          <button id="save-custom" type="button" data-i18n="parameters.saveCustom">保存为自定义</button>
+          <button id="ab-toggle" type="button" data-i18n="parameters.abToggle">A/B 切换</button>
+        </div>
+
+        <fieldset class="choice-group">
+          <legend data-i18n="parameters.modeLegend">调整模式</legend>
+          <label class="choice">
+            <input type="radio" name="param-mode" value="linked" checked />
+            <span data-i18n="parameters.modeLinked">目标锁定联动模式</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="param-mode" value="table" />
+            <span data-i18n="parameters.modeTable">底层表参数微调模式</span>
+          </label>
+        </fieldset>
+
+        <div id="linked-panel" class="parameter-panel">
+          <div class="field">
+            <label for="linked-scale" data-i18n="parameters.linkedScale">整体缩放 scale</label>
+            <input id="linked-scale" type="range" min="0.75" max="1.5" step="0.01" value="1" />
+            <output id="linked-scale-out" for="linked-scale">1.00</output>
+          </div>
+          <div class="field">
+            <label for="linked-target-cy" data-i18n="parameters.linkedTargetCy">目标视觉中心 targetCy (em)</label>
+            <input id="linked-target-cy" type="range" min="0.2" max="0.6" step="any" value="0.359375" />
+            <output id="linked-target-cy-out" for="linked-target-cy">0.3594</output>
+            <span class="hint" data-i18n="parameters.linkedHint">双向联动：拖动后自动解算 dx / dy / advance 与 hhea / OS/2 度量，避免放大时中心漂移。</span>
+          </div>
+          <div class="field">
+            <label for="linked-advance-strategy" data-i18n="parameters.linkedAdvanceStrategy">前进宽策略</label>
+            <select id="linked-advance-strategy">
+              <option value="proportional" data-i18n="parameters.strategyProportional">等比缩放（800 × scale）</option>
+              <option value="fixed" data-i18n="parameters.strategyFixed">固定宽度居中</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="linked-fixed-advance" data-i18n="parameters.linkedFixedAdvance">固定前进宽 advance (units)</label>
+            <input id="linked-fixed-advance" type="number" min="0" max="4000" step="1" value="800" />
+          </div>
+        </div>
+
+        <div id="table-panel" class="parameter-panel" hidden>
+          <div class="param-grid">
+            <div class="field">
+              <label for="param-scale" data-i18n="parameters.paramScale">scale</label>
+              <input id="param-scale" type="number" min="0.25" max="4" step="0.01" value="1" required />
+            </div>
+            <div class="field">
+              <label for="param-dx" data-i18n="parameters.paramDx">dx (units)</label>
+              <input id="param-dx" type="number" min="-2000" max="2000" step="1" value="-80" required />
+            </div>
+            <div class="field">
+              <label for="param-dy" data-i18n="parameters.paramDy">dy (units)</label>
+              <input id="param-dy" type="number" min="-2000" max="2000" step="1" value="-135" required />
+            </div>
+            <div class="field">
+              <label for="param-advance" data-i18n="parameters.paramAdvance">advance (units)</label>
+              <input id="param-advance" type="number" min="0" max="4000" step="1" value="800" required />
+            </div>
+            <div class="field">
+              <label for="param-ascent" data-i18n="parameters.paramAscent">ascent</label>
+              <input id="param-ascent" type="number" min="-1000" max="4000" step="1" value="745" required />
+            </div>
+            <div class="field">
+              <label for="param-descent" data-i18n="parameters.paramDescent">descent</label>
+              <input id="param-descent" type="number" min="-4000" max="1000" step="1" value="-55" required />
+            </div>
+            <div class="field">
+              <label for="param-lineGap" data-i18n="parameters.paramLineGap">lineGap</label>
+              <input id="param-lineGap" type="number" min="-1000" max="2000" step="1" value="0" required />
+            </div>
+            <div class="field">
+              <label for="param-capHeight" data-i18n="parameters.paramCapHeight">capHeight</label>
+              <input id="param-capHeight" type="number" min="0" max="4000" step="1" value="690" required />
+            </div>
+            <div class="field">
+              <label for="param-xHeight" data-i18n="parameters.paramXHeight">xHeight</label>
+              <input id="param-xHeight" type="number" min="0" max="4000" step="1" value="690" required />
+            </div>
+            <div class="field">
+              <label for="param-winAscent" data-i18n="parameters.paramWinAscent">winAscent</label>
+              <input id="param-winAscent" type="number" min="0" max="5000" step="1" value="825" required />
+            </div>
+            <div class="field">
+              <label for="param-winDescent" data-i18n="parameters.paramWinDescent">winDescent</label>
+              <input id="param-winDescent" type="number" min="0" max="5000" step="1" value="149" required />
+            </div>
+          </div>
+        </div>
+
+        <div class="export-panel">
+          <h3 data-i18n="parameters.exportHeading">导出与状态导入</h3>
+          <div class="export-actions">
+            <button id="copy-snippet" type="button" data-i18n="parameters.copySnippet">复制 correct-font.py 参数片段</button>
+            <button id="copy-json" type="button" data-i18n="parameters.copyJson">复制 JSON 状态</button>
+            <button id="copy-url" type="button" data-i18n="parameters.copyUrl">复制状态 URL</button>
+            <button id="apply-json" type="button" data-i18n="parameters.applyJson">应用 JSON 状态</button>
+          </div>
+          <label for="state-json" data-i18n="parameters.stateJsonLabel">状态 JSON（可编辑后点击“应用 JSON 状态”）</label>
+          <textarea id="state-json" rows="8" spellcheck="false"></textarea>
+          <label for="snippet-out"><span data-i18n="parameters.snippetLabelPrefix">参数片段（</span><code>scripts/correct-font.py</code><span data-i18n="parameters.snippetLabelSuffix">）</span></label>
+          <textarea id="snippet-out" rows="8" readonly spellcheck="false"></textarea>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

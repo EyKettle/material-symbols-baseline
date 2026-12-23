@@ -100,21 +100,22 @@ export default {
 - `s.files(glob, ...rules)` 把规则绑定到相对 `root` 的 glob。
 
 JSX 锚点要求标签是等于 `tag` 的 `JSXIdentifier`、属性名精确相等；值只接受 JS 字符串字面量、静态模板字面量或静态文本子节点。
-JSX 属性展开会静态解析到内联对象字面量、同文件 const 对象或导入的 const 对象；后面的属性与展开覆盖前面的；其他展开表达式不解析。
+JSX 属性展开会静态解析到内联对象字面量、同文件 const 对象或导入的 const 对象，并剥离 TypeScript 断言（`as`、`satisfies`、非空）；导入的对象会沿转导出、`export *` 和默认导出追踪，并在定义模块自身的作用域内求值；后面的属性与展开覆盖前面的；其他展开表达式不解析。
 匹配属性之前存在无法解析的展开时，该属性值视为无法解析。
 CSS 锚点在规则的每个选择器中匹配任意一个与锚点选择器 AST 语义相等的选择器；属性名比较不区分大小写；嵌套规则先解析父选择器再匹配；`content` 取 `/` 之前的字符串 token 并解码 CSS 转义，`none`/`normal` 得到空文本且不警告。
 `call` 锚点经 Vite 解析器沿 import、具名转导出、`export *`、命名空间成员、函数内局部别名和静态键的计算成员调用追到目标导出。
+纯类型 import 和 export 被忽略，局部声明会遮蔽导入，指向 CommonJS 目标模块的调用计为命中。
 
 所有引用按 `(variant, name)` 合并去重。
 
 ### 变体
 
-在用变体由包内 CSS 入口的导入和 `variants` 选项共同决定。
-构建期为每个被导入的变体发出带内容哈希的字体；仅由 `variants` 指定而未被导入的变体按稳定名 `assets/material-symbols-<variant>.woff2` 发出。
+在用变体由 Vite 编译的 CSS 中包内字体族的 `@font-face` 规则（直接导入、嵌套 `@import` 链与 style 导出、预处理器源文件、HTML `<style>` 块、SFC `<style>` 块与 `?inline` 导入）和 `variants` 选项共同决定。
+构建期为每个被导入的变体发出带内容哈希的字体；仅由 `variants` 指定而未被导入的变体按稳定名 `assets/material-symbols-<variant>.woff2` 发出；完整字体不发出，每个 `@font-face` 的 src 指向子集字体。
 引用未在用变体时不计数并警告。
 在用变体没有引用时发出合法空子集（仅 `.notdef`、保留四条轴），不警告。
 
-开发模式把包内 CSS 的字体 URL 改写到返回完整修正字体的中间件端点，并在 watcher 事件时重扫匹配文件。
+开发模式把 `@font-face` 的 src 改写到返回完整修正字体的中间件端点，并在 watcher 事件时重扫匹配文件。
 
 ### 子集化
 

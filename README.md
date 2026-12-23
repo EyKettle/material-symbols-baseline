@@ -100,21 +100,22 @@ Scan rules combine an anchor, a value position and a variant source:
 - `s.files(glob, ...rules)` binds rules to a glob relative to `root`.
 
 JSX anchors match a `JSXIdentifier` equal to `tag` with an exact attribute name; values must be JS string literals, static template literals or static text children.
-A JSX attribute spread resolves statically to an inline object literal, a same-file const object or an imported const object; later attributes and spreads override earlier ones, and other spread expressions are not resolved.
+A JSX attribute spread resolves statically to an inline object literal, a same-file const object or an imported const object, unwrapping TypeScript assertions (`as`, `satisfies`, non-null); imported objects follow re-exports, `export *` and default exports and are evaluated in their defining module's scope; later attributes and spreads override earlier ones, and other spread expressions are not resolved.
 An unresolved spread before the matched attribute makes the attribute value unresolved.
 CSS anchors match any selector in the rule's selector list that is AST-equal to the anchor selector; property names compare case-insensitively; nested rules resolve their parent selector before matching; `content` takes the string tokens before `/` and decodes CSS escapes, and `none`/`normal` yield empty text without a warning.
 Call anchors follow imports, named re-exports, `export *`, namespace members, function-local aliases, and computed member calls with a static key to the target export through the Vite resolver.
+Type-only imports and exports are ignored, local declarations shadow imports, and calls to CommonJS target modules count as hits.
 
 All references are merged by `(variant, name)`.
 
 ### Variants
 
-The in-use variants come from imports of the package CSS entries and the `variants` option.
-Build emits a content-hashed font per imported variant and a stable `assets/material-symbols-<variant>.woff2` for a variant only listed in `variants`.
+The in-use variants come from `@font-face` rules for the package font families in the CSS Vite compiles (direct imports, nested `@import` chains and style exports, preprocessor sources, HTML `<style>` blocks, SFC `<style>` blocks and `?inline` imports) and from the `variants` option.
+Build emits a content-hashed font per imported variant and a stable `assets/material-symbols-<variant>.woff2` for a variant only listed in `variants`; the full font is not emitted and each `@font-face` source points to the subset font.
 A reference to a variant that is not in use is not counted and produces a warning.
 An in-use variant with no references emits a valid empty subset (`.notdef` only, four axes preserved) without warning.
 
-Dev mode rewrites the package CSS font URL to a middleware endpoint that serves the full corrected font, and rescans matched files on watcher events.
+Dev mode rewrites the `@font-face` source to a middleware endpoint that serves the full corrected font, and rescans matched files on watcher events.
 
 ### Subsetting
 

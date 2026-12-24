@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { applyMetricsToTtf, metricsPlan } from './metrics.js'
 
 const require = createRequire(import.meta.url)
 
@@ -41,7 +42,7 @@ function withMalloc(hb, bytes) {
  * names is an array of ligature texts present in iconData; iconData maps
  * name -> [baseGid, fillGid|null].
  */
-export async function subsetFont(fontBytes, iconData, names) {
+export async function subsetFont(fontBytes, iconData, names, metrics) {
   const hb = await loadSubsetModule()
   const fontverter = await loadFontverter()
   const ttf = await fontverter.convert(fontBytes, 'truetype')
@@ -81,7 +82,8 @@ export async function subsetFont(fontBytes, iconData, names) {
       const length = hb.hb_blob_get_length(resultBlob)
       const offset = hb.hb_blob_get_data(resultBlob, 0)
       const resultBytes = Buffer.from(hb.memory.buffer.slice(offset, offset + length))
-      const woff2 = await fontverter.convert(resultBytes, 'woff2')
+      const transformed = metrics ? Buffer.from(applyMetricsToTtf(resultBytes, metrics)) : resultBytes
+      const woff2 = await fontverter.convert(transformed, 'woff2')
       return Buffer.from(woff2)
     } finally {
       // no explicit blob destroy export is guaranteed; face ownership keeps blob alive
@@ -91,4 +93,16 @@ export async function subsetFont(fontBytes, iconData, names) {
     hb.hb_face_destroy(face)
     hb.free(fontPtr)
   }
+}
+
+/**
+ * Decode a WOFF2 font to TTF and apply metrics without recompressing it.
+ * Identity metrics return the original bytes unchanged.
+ */
+export async function transformFontMetricsToTtf(fontBytes, metrics) {
+  if (!metrics || metricsPlan(metrics).identity) return fontBytes
+  const fontverter = await loadFontverter()
+  const ttf = await fontverter.convert(fontBytes, 'truetype')
+  const ttfBytes = ttf instanceof Uint8Array ? ttf : new Uint8Array(ttf)
+  return Buffer.from(applyMetricsToTtf(ttfBytes, metrics))
 }

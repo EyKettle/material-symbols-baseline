@@ -11,7 +11,8 @@ import {
 } from './constants.js'
 import { normalizeOptions } from './options.js'
 import { loadIconData } from './icon-data.js'
-import { subsetFont } from './subset.js'
+import { metricsPlan } from './metrics.js'
+import { subsetFont, transformFontMetricsToTtf } from './subset.js'
 import { createDiagnostics } from './diagnostics.js'
 import { createScanBuilder, normalizeScanResult } from './scanner/builder.js'
 import {
@@ -35,7 +36,7 @@ const JS_EXTENSIONS = /\.(?:[cm]?[jt]sx?)$/i
 const NODE_MODULES_RE = /(?:^|\/)node_modules\//
 const PLACEHOLDER_PREFIX = '@msb-font/'
 const BUILD_PLACEHOLDER_ORIGIN = 'https://material-symbols-baseline.invalid'
-const DEV_ROUTE = /\/@msb-font\/material-symbols-(outlined|rounded|sharp)\.woff2(?:\?.*)?$/
+const DEV_ROUTE = /\/@msb-font\/material-symbols-(outlined|rounded|sharp)\.(woff2|ttf)(?:\?.*)?$/
 const VITE_ASSET_RE = /^__VITE_ASSET__([\w$-]+?)(?:_[a-f\d]{24})?__(?:\$_.*?__)?$/
 const VARIANT_BY_FAMILY = new Map(
   VARIANTS.map((variant) => [`material symbols baseline ${variant}`, variant]),
@@ -72,10 +73,11 @@ function fontUrlFor(base, fileName, fromDir) {
   return `${normalized}${fileName}`
 }
 
-function devFontUrl(config, variant) {
+function devFontUrl(config, variant, extension = 'woff2') {
   const base = config.base === './' ? '/' : config.base
   const prefix = base.endsWith('/') ? base : `${base}/`
-  return `${prefix}@msb-font/${fontFileName(variant)}`
+  const fileName = fontFileName(variant).replace(/\.woff2$/, `.${extension}`)
+  return `${prefix}@msb-font/${fileName}`
 }
 
 function buildFontToken(variant) {
@@ -91,7 +93,7 @@ function fontFamilyName(value) {
   return parts.join(' ').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
-function rewriteFontFaces(code, { config }) {
+function rewriteFontFaces(code, { config, metricsIdentity }) {
   let root
   try {
     root = parseCss(code)
@@ -101,6 +103,7 @@ function rewriteFontFaces(code, { config }) {
   let changed = false
   const variants = new Set()
   const refIds = new Set()
+  const useTtf = config.command === 'serve' && !metricsIdentity
   root.walkAtRules(/^font-face$/i, (atRule) => {
     let variant = null
     atRule.walkDecls(/^font-family$/i, (decl) => {
@@ -112,11 +115,21 @@ function rewriteFontFaces(code, { config }) {
       const parsed = valueParser(decl.value)
       let declChanged = false
       parsed.walk((node) => {
-        if (node.type !== 'function' || node.value.toLowerCase() !== 'url') return
+        if (node.type !== 'function') return
+        const fn = node.value.toLowerCase()
+        if (useTtf && fn === 'format') {
+          const raw = node.nodes.map((child) => child.value).join('').trim().toLowerCase()
+          if (raw === 'woff2') {
+            node.nodes = [{ type: 'string', quote: '"', value: 'truetype' }]
+            declChanged = true
+          }
+          return
+        }
+        if (fn !== 'url') return
         const raw = node.nodes.map((child) => child.value).join('').trim()
         let replacement
         if (config.command === 'serve') {
-          replacement = devFontUrl(config, variant)
+          replacement = devFontUrl(config, variant, useTtf ? 'ttf' : 'woff2')
         } else {
           const assetMatch = raw.match(VITE_ASSET_RE)
           if (assetMatch) refIds.add(assetMatch[1])
@@ -140,6 +153,7 @@ function variantNotInUseMessage(variant) {
 
 export default function fontReducer(userOptions) {
   const options = normalizeOptions(userOptions)
+  const metricsIdentity = metricsPlan(options.metrics).identity
   let config = null
   let diagnostics = null
   let scanRoot = null
@@ -589,14 +603,26 @@ export default function fontReducer(userOptions) {
     configureServer(server) {
       devServer = server
       devClosed = false
+      const devFontCache = new Map()
       server.middlewares.use((req, res, next) => {
         const match = DEV_ROUTE.exec(req.url ?? '')
         if (!match) return next()
         const variant = match[1]
-        readFile(fontPath(variant))
+        const extension = match[2]
+        const expectedExtension = metricsIdentity ? 'woff2' : 'ttf'
+        if (extension !== expectedExtension) return next()
+        let pending = devFontCache.get(variant)
+        if (!pending) {
+          pending = readFile(fontPath(variant)).then((bytes) =>
+            metricsIdentity ? bytes : transformFontMetricsToTtf(bytes, options.metrics),
+          )
+          devFontCache.set(variant, pending)
+          pending.catch(() => devFontCache.delete(variant))
+        }
+        pending
           .then((bytes) => {
             res.statusCode = 200
-            res.setHeader('Content-Type', 'font/woff2')
+            res.setHeader('Content-Type', metricsIdentity ? 'font/woff2' : 'font/ttf')
             res.setHeader('Cache-Control', 'no-cache')
             res.end(bytes)
           })
@@ -714,7 +740,7 @@ export default function fontReducer(userOptions) {
             readFile(fontPath(variant)),
             loadIconData(variant),
           ])
-          const source = await subsetFont(fontBytes, iconData, names)
+          const source = await subsetFont(fontBytes, iconData, names, options.metrics)
           if (cssVariants.has(variant)) {
             const referenceId = this.emitFile({
               type: 'asset',
@@ -785,7 +811,7 @@ export default function fontReducer(userOptions) {
       if (config === null) return null
       if (!CSS_REQUEST_RE.test(rawId)) return null
       if (COMMONJS_PROXY_RE.test(rawId) || SPECIAL_QUERY_RE.test(rawId)) return null
-      const result = rewriteFontFaces(code, { config })
+      const result = rewriteFontFaces(code, { config, metricsIdentity })
       if (config.command === 'build') {
         if (!result || result.variants.size === 0) {
           buildModuleVariants.delete(rawId)

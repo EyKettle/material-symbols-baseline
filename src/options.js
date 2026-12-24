@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { DEFAULT_VARIANT, VARIANTS } from './constants.js'
+import { normalizeMetricsOption } from './metrics.js'
 
 const LOG_LEVELS = ['silent', 'error', 'warn', 'info']
 
@@ -35,6 +36,7 @@ export function normalizeOptions(options) {
   if (scan !== undefined && typeof scan !== 'function') {
     throw new Error('fontReducer: `scan` must be a function')
   }
+  const metrics = normalizeMetricsOption(options.metrics)
   return {
     root,
     logLevel,
@@ -42,5 +44,6 @@ export function normalizeOptions(options) {
     defaultVariant,
     variants: [...new Set(variants)],
     scan,
+    metrics,
   }
 }

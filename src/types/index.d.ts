@@ -67,6 +67,13 @@ export interface ScanBuilder {
   files(glob: string, ...rules: ScanRule[]): ScanEntry[]
 }
 
+export type MetricsPreset = 'mixed' | 'cjk' | 'latin'
+
+export interface MetricsParameters {
+  scale: number
+  targetCy: number
+}
+
 export interface FontReducerOptions {
   root: string
   logLevel?: 'silent' | 'error' | 'warn' | 'info'
@@ -74,6 +81,7 @@ export interface FontReducerOptions {
   defaultVariant?: Variant
   variants?: Variant[]
   scan?: (s: ScanBuilder) => ScanEntry[] | void
+  metrics?: MetricsPreset | MetricsParameters
 }
 
 export declare function icon(name: IconName): IconName

@@ -4,16 +4,17 @@
 
 English | [中文](README.zh-Hans.md)
 
-Material Symbols corrected to align with text baseline and cap height.
+Material Symbols corrected to align with mixed CJK/Latin text and cap height.
 No container discipline, no CSS compensation.
 
-- [Changelog][changelog]
+[Glyph metrics][glyph-metrics] · [Changelog][changelog]
 
 [version-badge]: https://img.shields.io/npm/v/material-symbols-baseline.svg
 [downloads-badge]: https://img.shields.io/npm/dm/material-symbols-baseline.svg
 [license-badge]: https://img.shields.io/npm/l/material-symbols-baseline.svg
 [npm]: https://www.npmjs.com/package/material-symbols-baseline
 [license]: ./LICENSE
+[glyph-metrics]: ./docs/en/glyph-metrics.md
 [changelog]: ./CHANGELOG.md
 
 ## The problem
@@ -32,22 +33,17 @@ That works in most cases, but not inline with text.
 
 ## The correction
 
-`scripts/correct-font.py` rewrites the font file itself with fontTools.
+`scripts/correct-font.py` rewrites the font file itself with fontTools to the default `mixed` calibration (`scale = 1.2`, `targetCy = 362 / 960 ≈ 0.3771em`; see [Glyph metrics][glyph-metrics] for the preset derivations and benchmarks).
 
-- Every icon glyph is translated by (-80, -135), with no scaling.
-- Ink keeps its 800-unit height, slightly larger than cap height.
-- The visual center of the ink coincides with the cap center.
-- Advance width goes from 960 to 800.
-- Metrics are set to the real ink: ascent 745, descent -55, cap-height 690.
-- `usWinAscent`/`usWinDescent` cover glyphs that extend into the padding area (825/149).
+- Every icon glyph is scaled by `1.2` (`6/5`, preserving the `20`-unit keyline grid as exact integers) and translated by `(-96, -214)` in `960` UPM.
+- The active `800`-unit frame expands to `960` units (`1.0em` circle/badge height, `0.9em` `18dp` square height) with advance width `960` (`1.0em`).
+- The visual center sits at `362` units (`0.3771em`) above the baseline, balancing mixed CJK and Latin optical centers without inflating `1.5` line height.
+- Metrics match the transformed active frame: ascent `842`, descent `-118`, `sCapHeight` and `sxHeight` `724`.
+- `usWinAscent`/`usWinDescent` cover contour extremes across all three variants (`968`/`231`).
 - Ligature component glyphs are excluded by reading the GSUB ligature table, not by character set.
   Component glyph names are not characters (`digit_zero`, `underscore`), so character-set exclusion silently shifts digits and underscores below the baseline.
 
-Variable axes (FILL, GRAD, opsz, wght) are preserved.
-At scale 1.0, gvar deltas need no adjustment.
-
-Measured at 64px against a system-font capital A (ink 46px, on the baseline): `info` ink is 50px above and 4px below the baseline, center 23px above it, matching A.
-`article` ink is 47px above and 1px below, same center.
+Variable axes (`FILL`, `GRAD`, `opsz`, `wght`) are preserved, with contour variation deltas in `gvar` scaled by `1.2` while keeping the trailing four phantom points unchanged.
 
 ## Usage
 
@@ -94,6 +90,7 @@ Options:
 | `defaultVariant` | `Variant` | `'outlined'` | Variant used when a reference has no variant source. |
 | `variants` | `Variant[]` | empty | Variants treated as in use without a CSS import. |
 | `scan` | `(s) => Rule[]` | none | Custom scan rules; without it only the built-in `icon` probe collects references. |
+| `metrics` | `'mixed' \| 'cjk' \| 'latin' \| { scale: number; targetCy: number }` | `'mixed'` | Target icon scale and vertical visual center (`em` above baseline) applied to build subsets and dev fonts; see [Glyph metrics][glyph-metrics]. |
 
 Scan rules combine an anchor, a value position and a variant source:
 
@@ -118,7 +115,7 @@ Build emits a content-hashed font per imported variant and a stable `assets/mate
 In builds, a reference to a variant that is not in use is not counted and produces a warning.
 An in-use variant with no references emits a valid empty subset (`.notdef` only, four axes preserved) without warning.
 
-Dev mode rewrites the `@font-face` source to a middleware endpoint that serves the full corrected font.
+Dev mode rewrites the `@font-face` source to a middleware endpoint that serves the full corrected font (static WOFF2 for the default `mixed` metrics, or a cached on-demand TrueType font with `format("truetype")` when `metrics` is customized).
 It reports single-point diagnostics only, emits no `variant-not-in-use` warning and no per-variant count summary, and rescans matched files and scanned files whose static imports changed on watcher events.
 
 ### Subsetting
@@ -162,7 +159,7 @@ The correction script keeps the upstream `head.modified` timestamp, so the same 
 For interactive calibration of glyph size and alignment, run `pnpm calibrate` (`python3 tools/calibrator/server.py`).
 It serves a local workbench at `http://127.0.0.1:4173/` with a normalized `1em` vector microscope, a mixed Chinese/English browser sandbox, live parameter linking, and exportable settings; pass `--port 0` to pick a free port.
 The interface is available in Chinese (`zh-CN`) and English (`en`), switchable at the top of the page; the initial language follows `?lang=`, the `lang` field in `?state=` JSON, `localStorage`, or the browser language, and exported state JSON includes the current `lang`.
-The calibrator lives in `tools/calibrator/`, is a repository debugging aid only, and is not included in the npm package (`files` lists only `src`, `assets`, and `NOTICE`).
+The calibrator and reproducible quantitative benchmark (`pnpm benchmark`, `python3 tools/calibrator/benchmark.py`) live in `tools/calibrator/`, are repository debugging aids only, and are not included in the npm package (`files` lists only `src`, `assets`, and `NOTICE`).
 
 ## License
 

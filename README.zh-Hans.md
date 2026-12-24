@@ -4,16 +4,17 @@
 
 [English](README.md) | 中文
 
-把 Material Symbols 修正到与文本基线和 cap 高对齐。
+把 Material Symbols 修正到与中英混排文本及大写字高对齐。
 不需要容器纪律，不需要 CSS 补偿。
 
-- [更新日志][changelog]
+[字形度量与基线校准][glyph-metrics] · [更新日志][changelog]
 
 [version-badge]: https://img.shields.io/npm/v/material-symbols-baseline.svg
 [downloads-badge]: https://img.shields.io/npm/dm/material-symbols-baseline.svg
 [license-badge]: https://img.shields.io/npm/l/material-symbols-baseline.svg
 [npm]: https://www.npmjs.com/package/material-symbols-baseline
 [license]: ./LICENSE
+[glyph-metrics]: ./docs/zh-Hans/glyph-metrics.md
 [changelog]: ./CHANGELOG.md
 
 ## 问题
@@ -32,22 +33,17 @@ Google 自己的页面靠容器纪律：flex 包裹、`align-items: center`、`m
 
 ## 修正
 
-`scripts/correct-font.py` 用 fontTools 直接改写字体文件。
+`scripts/correct-font.py` 用 fontTools 直接把字体文件校准到默认的 `mixed` 混排档位（`scale = 1.2`、`targetCy = 362 / 960 ≈ 0.3771em`；预设推导与基准数据见[字形度量与基线校准][glyph-metrics]）。
 
-- 每个图标字形平移 (-80, -135)，不缩放。
-- 墨迹保持 800 单位高度，略大于 cap 高。
-- 墨迹视觉中心与大写字母中心重合。
-- advance 从 960 改为 800。
-- 度量改齐到真实墨迹：ascent 745、descent -55、cap-height 690。
-- `usWinAscent`/`usWinDescent` 覆盖伸进 padding 区的字形（825/149）。
+- 每个图标字形在 `960` UPM 中按 `1.2`（`6/5`，将 `20` 单位键线网格精确映射为整数）缩放并平移 `(-96, -214)`。
+- `800` 单位活区扩展为 `960` 单位（`20dp` 圆框高 `1.0em`，`18dp` 方框高 `0.9em`），advance 宽度为 `960`（`1.0em`）。
+- 视觉中心位于基线之上 `362` 单位（`0.3771em`），兼顾中英混排光学中心且不撑大常规 `1.5` 行高。
+- 度量对齐变换后的活区：ascent `842`、descent `-118`、`sCapHeight` 与 `sxHeight` `724`。
+- `usWinAscent`/`usWinDescent` 包络三变体轮廓极值（`968`/`231`）。
 - 连字组件字形从 GSUB 连字表读出后排除，不按字符集排除。
   组件字形名不是字符本身（`digit_zero`、`underscore`），按字符集排除会把数字和下划线一起沉到基线下。
 
-变量轴（FILL、GRAD、opsz、wght）完整保留。
-缩放系数 1.0 时 gvar 差值不需要改动。
-
-64px 下对系统字体大写 A 测距（墨迹 46px，贴基线）： `info` 墨迹基线上 50px、基线下 4px，中心在基线上 23px，与 A 重合。
-`article` 墨迹基线上 47px、基线下 1px，中心相同。
+变量轴（`FILL`、`GRAD`、`opsz`、`wght`）完整保留，`gvar` 中的轮廓差值按 `1.2` 同步缩放并保持末尾 4 个 phantom 点不变。
 
 ## 使用
 
@@ -94,6 +90,7 @@ export default {
 | `defaultVariant` | `Variant` | `'outlined'` | 缺少变体来源的引用使用的变体。 |
 | `variants` | `Variant[]` | 空 | 不依赖 CSS 导入的在用变体。 |
 | `scan` | `(s) => Rule[]` | 无 | 自定义扫描规则；未提供时只有内置 `icon` 探针收集引用。 |
+| `metrics` | `'mixed' \| 'cjk' \| 'latin' \| { scale: number; targetCy: number }` | `'mixed'` | 作用于构建期子集与开发期字体的图标缩放比例与垂直视觉中心（基线之上的 `em` 高度）；详见[字形度量与基线校准][glyph-metrics]。 |
 
 扫描规则由锚点、值位置、变体来源组成：
 
@@ -118,7 +115,7 @@ CSS 锚点在规则的每个选择器中匹配任意一个与锚点选择器 AST
 构建期引用未在用变体时不计数并警告。
 在用变体没有引用时发出合法空子集（仅 `.notdef`、保留四条轴），不警告。
 
-开发模式把 `@font-face` 的 src 改写到返回完整修正字体的中间件端点。
+开发模式把 `@font-face` 的 src 改写到返回完整修正字体的中间件端点（默认 `mixed` 度量直接返回静态 WOFF2；自定义非恒等 `metrics` 时改写为 `format("truetype")` 并返回按变体缓存的即时变换 TrueType 字体）。
 开发模式只输出单点即时诊断，不输出 `variant-not-in-use` 与按变体汇总；并在 watcher 事件时重扫匹配文件以及静态导入发生变化的已扫描文件。
 
 ### 子集化
@@ -162,7 +159,7 @@ python3 scripts/generate-icon-data.py assets src/types/icon-names.d.ts
 如需交互校准字形尺寸与对齐，运行 `pnpm calibrate`（`python3 tools/calibrator/server.py`）。
 它在 `http://127.0.0.1:4173/` 提供本地工作台：归一化 `1em` 矢量显微镜、真实浏览器中英混排沙盒、实时参数联动与可导出的设置；传入 `--port 0` 可选择空闲端口。
 界面提供中文（`zh-CN`）与 English（`en`）两版，可在页眉顶部实时切换；初始语言依次取 `?lang=`、`?state=` JSON 的 `lang` 字段、`localStorage` 或浏览器语言，导出的状态 JSON 会包含当前 `lang`。
-校准工具位于 `tools/calibrator/`，仅作仓库调试用途，不包含在 npm 发布包中（`files` 只列出 `src`、`assets` 与 `NOTICE`）。
+校准工作台与可复现量化基准脚本（`pnpm benchmark`，`python3 tools/calibrator/benchmark.py`）位于 `tools/calibrator/`，仅作仓库调试用途，不包含在 npm 发布包中（`files` 只列出 `src`、`assets` 与 `NOTICE`）。
 
 ## 许可证
 

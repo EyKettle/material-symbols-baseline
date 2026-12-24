@@ -7,6 +7,14 @@ Automated patch releases that only refresh upstream Google Fonts assets are omit
 
 ## [Unreleased]
 
+### Added
+
+- Add the `metrics` option (`'mixed' | 'cjk' | 'latin' | { scale, targetCy }`, default `'mixed'`) to `fontReducer`, rewriting TrueType `unitsPerEm`, vertical metrics, and non-component simple glyph Y coordinates in build subsets and dev-server font responses without extra runtime dependencies or `gvar` re-encoding.
+
+### Changed
+
+- Upgrade the default static font calibration in `assets/` from the single-script Latin cap baseline (`scale = 1.0`, offset `(-80, -135)`, advance `800`) to the mixed CJK/Latin `mixed` baseline (`scale = 1.2`, offset `(-96, -214)`, advance `960`, `ascent = 842`, `descent = -118`, `sCapHeight = sxHeight = 724`, `usWinAscent = 968`, `usWinDescent = 231`, with `gvar` contour deltas scaled by `1.2`); pass `metrics: 'latin'` to `fontReducer` to restore the `0.1.x` Latin metrics.
+
 ### Fixed
 
 - Stop emitting premature `variant-not-in-use` warnings in `vite` dev when stylesheets load asynchronously or through lazy routes; dev mode now reports single-site diagnostics immediately without waiting for CSS, while whole-graph variant warnings and count summaries run only during builds.

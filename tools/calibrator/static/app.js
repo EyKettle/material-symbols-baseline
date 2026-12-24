@@ -34,17 +34,17 @@ const PARAM_LIMITS = {
   winDescent: [0, 5000],
 };
 const BASE_PARAMS = {
-  scale: 1,
-  dx: -80,
-  dy: -135,
-  advance: 800,
-  ascent: 745,
-  descent: -55,
+  scale: 1.2,
+  dx: -96,
+  dy: -214,
+  advance: 960,
+  ascent: 842,
+  descent: -118,
   lineGap: 0,
-  capHeight: 690,
-  xHeight: 690,
-  winAscent: 825,
-  winDescent: 149,
+  capHeight: 724,
+  xHeight: 724,
+  winAscent: 968,
+  winDescent: 231,
 };
 const DEMO_ICON_NAMES = [
   "home",
@@ -94,10 +94,10 @@ const state = {
   customParams: { ...BASE_PARAMS },
   mode: "linked",
   linked: {
-    scale: 1,
-    targetCy: 345 / 960,
+    scale: 1.2,
+    targetCy: 362 / 960,
     strategy: "proportional",
-    fixedAdvance: 800,
+    fixedAdvance: 960,
   },
   microscope: {
     latin: "A",
@@ -854,7 +854,7 @@ function solveLinkedParameters() {
   const dy = Math.round(centerUnits - 480 * scale);
   const ascent = Math.round(880 * scale + dy);
   const descent = Math.round(80 * scale + dy);
-  const winAscent = Math.round(960 * scale + dy);
+  const winAscent = Math.round(985 * scale + dy);
   const winDescent = Math.round(14 * scale - dy);
   const verticalMetric = Math.round(centerUnits * 2);
   return {
@@ -890,10 +890,21 @@ function validateParameterValue(name, rawValue) {
   return { valid: true, value };
 }
 
+const PRESET_LINKS = {
+  mixed: { scale: 1.2, targetCy: 362 / 960 },
+  cjk: { scale: 1.2, targetCy: 365 / 960 },
+  latin: { scale: 1, targetCy: 345 / 960 },
+};
+
 function applyPreset(name) {
   let params;
-  if (name === "baseline") {
-    params = { ...BASE_PARAMS };
+  if (Object.hasOwn(PRESET_LINKS, name)) {
+    state.linked = {
+      ...state.linked,
+      ...PRESET_LINKS[name],
+      strategy: "proportional",
+    };
+    params = solveLinkedParameters();
   } else if (name === "upstream") {
     params = {
       scale: 1,
@@ -905,32 +916,9 @@ function applyPreset(name) {
       lineGap: 0,
       capHeight: 960,
       xHeight: 960,
-      winAscent: 1056,
-      winDescent: 96,
+      winAscent: 1062,
+      winDescent: 91,
     };
-  } else if (name === "cjk") {
-    const chinese = state.metrics?.reference?.chinese;
-    const targetHeight = chinese?.available && chinese.height ? chinese.height : 0.875;
-    const targetCenter = chinese?.available && chinese.cy !== null && chinese.cy !== undefined ? chinese.cy : 0.3575;
-    const scale = Math.max(0.25, Math.min(4, targetHeight / 0.75));
-    const centerUnits = targetCenter * 960;
-    const advance = Math.round(800 * scale);
-    const dx = Math.round(advance / 2 - 480 * scale);
-    const dy = Math.round(centerUnits - 480 * scale);
-    params = {
-      scale: Number(scale.toFixed(4)),
-      dx,
-      dy,
-      advance,
-      ascent: Math.round(880 * scale + dy),
-      descent: Math.round(80 * scale + dy),
-      lineGap: 0,
-      capHeight: Math.round(centerUnits * 2),
-      xHeight: Math.round(centerUnits * 2),
-      winAscent: Math.round(960 * scale + dy),
-      winDescent: Math.round(14 * scale - dy),
-    };
-    state.linked.strategy = "proportional";
   } else if (name === "custom") {
     params = { ...state.customParams };
   } else {
@@ -982,8 +970,8 @@ function serializeState() {
 function buildSnippet(params) {
   return [
     "# scripts/correct-font.py calibration parameters",
+    `SCALE = ${params.scale}`,
     `DX, DY = ${params.dx}, ${params.dy}`,
-    `SCALE = ${params.scale}  # not present in the unpatched script: apply raw * SCALE + offset`,
     `ADVANCE = ${params.advance}`,
     `ASCENT, DESCENT, LINE_GAP = ${params.ascent}, ${params.descent}, ${params.lineGap}`,
     `WIN_ASCENT, WIN_DESCENT = ${params.winAscent}, ${params.winDescent}`,

@@ -16,11 +16,14 @@ def verify(font_path: Path, map_path: Path, variant: str) -> None:
     font = TTFont(font_path)
     family = f"Material Symbols Baseline {variant.capitalize()}"
 
-    check(font["hhea"].ascent == 745, f"hhea ascent {font['hhea'].ascent}")
-    check(font["hhea"].descent == -55, f"hhea descent {font['hhea'].descent}")
+    check(font["head"].unitsPerEm == 960, f"unitsPerEm {font['head'].unitsPerEm}")
+    check(font["hhea"].ascent == 842, f"hhea ascent {font['hhea'].ascent}")
+    check(font["hhea"].descent == -118, f"hhea descent {font['hhea'].descent}")
+    check(font["hhea"].lineGap == 0, f"hhea lineGap {font['hhea'].lineGap}")
     os2 = font["OS/2"]
-    check((os2.usWinAscent, os2.usWinDescent) == (825, 149), "usWin box")
-    check(os2.sCapHeight == 690 and os2.sxHeight == 690, "cap/x height")
+    check((os2.sTypoAscender, os2.sTypoDescender, os2.sTypoLineGap) == (842, -118, 0), "typo metrics")
+    check((os2.usWinAscent, os2.usWinDescent) == (968, 231), "usWin box")
+    check(os2.sCapHeight == 724 and os2.sxHeight == 724, "cap/x height")
 
     names = {r.nameID: r.toUnicode() for r in font["name"].names if r.platformID == 3}
     check(names.get(1) == family, f"family name {names.get(1)!r}")
@@ -37,9 +40,9 @@ def verify(font_path: Path, map_path: Path, variant: str) -> None:
     glyph_map = json.loads(map_path.read_text())
     check("home" in glyph_map, "home missing from glyph map")
     info = font["glyf"]["info"]
-    check((info.xMin, info.xMax) == (0, 800), f"info x {info.xMin}..{info.xMax}")
-    check((info.yMin, info.yMax) == (-55, 745), f"info y {info.yMin}..{info.yMax}")
-    check(font["hmtx"]["info"][0] == 800, "info advance")
+    check((info.xMin, info.xMax) == (0, 960), f"info x {info.xMin}..{info.xMax}")
+    check((info.yMin, info.yMax) == (-118, 842), f"info y {info.yMin}..{info.yMax}")
+    check(font["hmtx"]["info"][0] == 960, "info advance")
 
     print(f"{font_path}: OK, {len(glyph_map)} icons, family {family!r}")
 

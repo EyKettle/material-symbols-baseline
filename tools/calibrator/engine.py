@@ -20,22 +20,23 @@ from fontTools.subset import Options, Subsetter
 from fontTools.ttLib import TTFont
 
 VARIANTS = ("outlined", "rounded", "sharp")
-BASE_DX = -80
-BASE_DY = -135
+BASE_SCALE = 1.2
+BASE_DX = -96
+BASE_DY = -214
 MAX_ICONS = 64
 
 BASELINE_PARAMS: dict[str, float | int] = {
-    "scale": 1.0,
+    "scale": BASE_SCALE,
     "dx": BASE_DX,
     "dy": BASE_DY,
-    "advance": 800,
-    "ascent": 745,
-    "descent": -55,
+    "advance": 960,
+    "ascent": 842,
+    "descent": -118,
     "lineGap": 0,
-    "capHeight": 690,
-    "xHeight": 690,
-    "winAscent": 825,
-    "winDescent": 149,
+    "capHeight": 724,
+    "xHeight": 724,
+    "winAscent": 968,
+    "winDescent": 231,
 }
 
 PARAM_LIMITS: dict[str, tuple[float, float]] = {
@@ -238,8 +239,18 @@ def measure_glyph_vector(
     return result
 
 
+def _is_baseline_parameters(params: Mapping[str, Any]) -> bool:
+    """Return whether normalized parameters already match the static assets."""
+    return all(
+        float(params.get(key, BASELINE_PARAMS[key])) == float(value)
+        for key, value in BASELINE_PARAMS.items()
+    )
+
+
 def _apply_parameters(font: TTFont, skip_glyphs: set[str], params: Mapping[str, Any]) -> None:
     """Transform non-component glyphs and metrics in place."""
+    if _is_baseline_parameters(params):
+        return
     scale = float(params["scale"])
     dx = float(params["dx"])
     dy = float(params["dy"])
@@ -257,8 +268,8 @@ def _apply_parameters(font: TTFont, skip_glyphs: set[str], params: Mapping[str, 
             coordinates = glyph.coordinates
             for index in range(len(coordinates)):
                 x, y = coordinates[index]
-                raw_x = x - BASE_DX
-                raw_y = y - BASE_DY
+                raw_x = (x - BASE_DX) / BASE_SCALE
+                raw_y = (y - BASE_DY) / BASE_SCALE
                 coordinates[index] = (
                     round_half_up(raw_x * scale + dx),
                     round_half_up(raw_y * scale + dy),
@@ -266,7 +277,7 @@ def _apply_parameters(font: TTFont, skip_glyphs: set[str], params: Mapping[str, 
             glyph.recalcBounds(glyf)
 
         _, stored_lsb = hmtx[name]
-        raw_lsb = stored_lsb - BASE_DX
+        raw_lsb = (stored_lsb - BASE_DX) / BASE_SCALE
         new_lsb = round_half_up(raw_lsb * scale + dx)
         hmtx[name] = (advance, new_lsb)
 
@@ -283,8 +294,8 @@ def _apply_parameters(font: TTFont, skip_glyphs: set[str], params: Mapping[str, 
                     if delta is None:
                         continue
                     scaled = (
-                        round_half_up(delta[0] * scale),
-                        round_half_up(delta[1] * scale),
+                        round_half_up(delta[0] / BASE_SCALE * scale),
+                        round_half_up(delta[1] / BASE_SCALE * scale),
                     )
                     if scaled != delta:
                         updated[index] = scaled

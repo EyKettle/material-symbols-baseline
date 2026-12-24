@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """Correct Material Symbols metrics so icons align with text."""
 import json
+import math
 import sys
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
 
-DX, DY = -80, -135
+SCALE = 1.2
+DX, DY = -96, -214
+ADVANCE = 960
+
+
+def round_half_up(value: float) -> int:
+    return int(math.floor(value + 0.5))
 
 
 def ligature_components(font):
@@ -49,6 +56,7 @@ def correct(src: Path, dst: Path, map_dst: Path, variant: str) -> None:
     font = TTFont(src, recalcTimestamp=False)
     skip = ligature_components(font) | {".notdef", "CR", "space", "uni00A0", "period"}
 
+    gvar = font.get("gvar")
     for name in font.getGlyphOrder():
         if name in skip:
             continue
@@ -57,28 +65,55 @@ def correct(src: Path, dst: Path, map_dst: Path, variant: str) -> None:
         # Translating it here would leave its components unmoved.
         assert glyph.numberOfContours >= 0, f"composite glyph: {name}"
         if glyph.numberOfContours > 0:
-            glyph.coordinates.translate((DX, DY))
+            coordinates = glyph.coordinates
+            for index in range(len(coordinates)):
+                x, y = coordinates[index]
+                coordinates[index] = (
+                    round_half_up(x * SCALE + DX),
+                    round_half_up(y * SCALE + DY),
+                )
             glyph.recalcBounds(font["glyf"])
-        advance, lsb = font["hmtx"][name]
-        if advance == 960:
-            font["hmtx"][name] = (800, lsb + DX)
 
-    font["hhea"].ascent = 745
-    font["hhea"].descent = -55
+        _, lsb = font["hmtx"][name]
+        font["hmtx"][name] = (ADVANCE, round_half_up(lsb * SCALE + DX))
+
+        if gvar is not None and name in gvar.variations:
+            for variation in gvar.variations[name]:
+                coordinates = variation.coordinates
+                if not coordinates:
+                    continue
+                # The trailing four phantom points keep their original values.
+                contour_count = max(0, len(coordinates) - 4)
+                updated = list(coordinates)
+                changed = False
+                for index in range(contour_count):
+                    delta = coordinates[index]
+                    if delta is None:
+                        continue
+                    scaled = (
+                        round_half_up(delta[0] * SCALE),
+                        round_half_up(delta[1] * SCALE),
+                    )
+                    if scaled != delta:
+                        updated[index] = scaled
+                        changed = True
+                if changed:
+                    variation.coordinates = updated
+
+    font["hhea"].ascent = 842
+    font["hhea"].descent = -118
     font["hhea"].lineGap = 0
     os2 = font["OS/2"]
-    os2.sTypoAscender = 745
-    os2.sTypoDescender = -55
+    os2.sTypoAscender = 842
+    os2.sTypoDescender = -118
     os2.sTypoLineGap = 0
-    # usWin is the Windows clipping box.
-    # It covers glyphs extending into the padding area
-    # (measured extremes 825 / -149).
-    os2.usWinAscent = 825
-    os2.usWinDescent = 149
-    os2.sCapHeight = 690
-    # Ink center sits 345 units above the baseline, half of 690,
+    # usWin is the Windows clipping box over the measured glyph extremes.
+    os2.usWinAscent = 968
+    os2.usWinDescent = 231
+    os2.sCapHeight = 724
+    # Ink center sits 362 units above the baseline, half of 724,
     # so vertical-align: middle lands on it.
-    os2.sxHeight = 690
+    os2.sxHeight = 724
 
     rename(font, variant)
 

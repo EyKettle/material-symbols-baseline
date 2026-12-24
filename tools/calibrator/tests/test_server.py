@@ -90,6 +90,24 @@ class CalibratorServerTests(unittest.TestCase):
         self.assertIn("<button", html)
         self.assertIn("sandbox-samples", html)
         self.assertEqual(headers.get("x-content-type-options"), "nosniff")
+        param_defaults = {
+            "param-scale": "1.2",
+            "param-dx": "-96",
+            "param-dy": "-214",
+            "param-advance": "960",
+            "param-ascent": "842",
+            "param-descent": "-118",
+            "param-capHeight": "724",
+            "param-xHeight": "724",
+            "param-winAscent": "968",
+            "param-winDescent": "231",
+        }
+        for field, value in param_defaults.items():
+            self.assertRegex(
+                html,
+                rf'id="{field}"[^>]*\bvalue="{re.escape(value)}"',
+                f"{field} default value",
+            )
 
         status, headers, data = self.request("GET", "/static/styles.css")
         self.assertEqual(status, 200)
@@ -125,6 +143,10 @@ class CalibratorServerTests(unittest.TestCase):
         self.assertIn("targetCyFromParameters", script)
         self.assertIn("const isCollection =", script)
         self.assertIn('from "./i18n.js"', script)
+        self.assertIn("SCALE = ${params.scale}", script)
+        self.assertNotIn("not present in the unpatched script", script)
+        self.assertIn("winAscent: 1062", script)
+        self.assertIn("winDescent: 91", script)
         node = shutil.which("node")
         if node:
             for filename in ("app.js", "i18n.js"):
@@ -249,7 +271,7 @@ class CalibratorServerTests(unittest.TestCase):
         self.assertEqual(font["head"].unitsPerEm, 960)
         self.assertEqual(
             (font["hhea"].ascent, font["hhea"].descent, font["hhea"].lineGap),
-            (745, -55, 0),
+            (842, -118, 0),
         )
         self.assertIn("home", font.getGlyphOrder())
         self.assertIn("home.fill", font.getGlyphOrder())
@@ -308,14 +330,16 @@ class CalibratorServerTests(unittest.TestCase):
         self.assertEqual(payload["variant"], "outlined")
         self.assertEqual(payload["fontSize"], 64)
         self.assertEqual(payload["font"]["unitsPerEm"], 960)
-        self.assertEqual(payload["font"]["metrics"]["ascent"], 745)
-        self.assertAlmostEqual(payload["font"]["normalized"]["halfXHeight"], 0.359375)
+        self.assertEqual(payload["font"]["metrics"]["ascent"], 842)
+        self.assertAlmostEqual(
+            payload["font"]["normalized"]["halfXHeight"], 362 / 960, places=6
+        )
         self.assertEqual(len(payload["icons"]), 2)
         home = payload["icons"][0]
         self.assertEqual(home["name"], "home")
         self.assertFalse(home["fill"])
-        self.assertAlmostEqual(home["height"], 0.75)
-        self.assertAlmostEqual(home["cy"], 0.359375)
+        self.assertAlmostEqual(home["height"], 0.9)
+        self.assertAlmostEqual(home["cy"], 362 / 960, places=6)
         self.assertTrue(home["path"])
         self.assertEqual(payload["axes"], {"FILL": 0, "GRAD": 0, "opsz": 24, "wght": 400})
         latin = payload["reference"]["latin"]

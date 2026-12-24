@@ -338,9 +338,10 @@
         <h2 id="parameters-title" data-i18n="parameters.title">3. 双模式参数调整与导出</h2>
 
         <div class="preset-row" role="group" aria-label="参数预设" data-i18n-aria-label="parameters.presetGroupAria">
-          <button type="button" data-preset="baseline" data-i18n="parameters.presetBaseline">当前 0.1.1 基线</button>
+          <button type="button" data-preset="mixed" data-i18n="parameters.presetMixed">中英混排默认 mixed [1.2, 0.377]</button>
+          <button type="button" data-preset="cjk" data-i18n="parameters.presetCjk">中文视觉基准 cjk [1.2, 0.380]</button>
+          <button type="button" data-preset="latin" data-i18n="parameters.presetLatin">拉丁视觉基准 latin [1.0, 0.3594]</button>
           <button type="button" data-preset="upstream" data-i18n="parameters.presetUpstream">原始上游未修正</button>
-          <button type="button" data-preset="cjk" data-i18n="parameters.presetCjk">汉字视觉等高参考</button>
           <button type="button" data-preset="custom" data-i18n="parameters.presetCustom">当前自定义参数</button>
           <button id="save-custom" type="button" data-i18n="parameters.saveCustom">保存为自定义</button>
           <button id="ab-toggle" type="button" data-i18n="parameters.abToggle">A/B 切换</button>
@@ -361,13 +362,13 @@
         <div id="linked-panel" class="parameter-panel">
           <div class="field">
             <label for="linked-scale" data-i18n="parameters.linkedScale">整体缩放 scale</label>
-            <input id="linked-scale" type="range" min="0.75" max="1.5" step="0.01" value="1" />
-            <output id="linked-scale-out" for="linked-scale">1.00</output>
+            <input id="linked-scale" type="range" min="0.75" max="1.5" step="0.01" value="1.2" />
+            <output id="linked-scale-out" for="linked-scale">1.20</output>
           </div>
           <div class="field">
             <label for="linked-target-cy" data-i18n="parameters.linkedTargetCy">目标视觉中心 targetCy (em)</label>
-            <input id="linked-target-cy" type="range" min="0.2" max="0.6" step="any" value="0.359375" />
-            <output id="linked-target-cy-out" for="linked-target-cy">0.3594</output>
+            <input id="linked-target-cy" type="range" min="0.2" max="0.6" step="any" value="0.377083" />
+            <output id="linked-target-cy-out" for="linked-target-cy">0.3771</output>
             <span class="hint" data-i18n="parameters.linkedHint">双向联动：拖动后自动解算 dx / dy / advance 与 hhea / OS/2 度量，避免放大时中心漂移。</span>
           </div>
           <div class="field">
@@ -379,7 +380,7 @@
           </div>
           <div class="field">
             <label for="linked-fixed-advance" data-i18n="parameters.linkedFixedAdvance">固定前进宽 advance (units)</label>
-            <input id="linked-fixed-advance" type="number" min="0" max="4000" step="1" value="800" />
+            <input id="linked-fixed-advance" type="number" min="0" max="4000" step="1" value="960" />
           </div>
         </div>
 
@@ -387,27 +388,27 @@
           <div class="param-grid">
             <div class="field">
               <label for="param-scale" data-i18n="parameters.paramScale">scale</label>
-              <input id="param-scale" type="number" min="0.25" max="4" step="0.01" value="1" required />
+              <input id="param-scale" type="number" min="0.25" max="4" step="0.01" value="1.2" required />
             </div>
             <div class="field">
               <label for="param-dx" data-i18n="parameters.paramDx">dx (units)</label>
-              <input id="param-dx" type="number" min="-2000" max="2000" step="1" value="-80" required />
+              <input id="param-dx" type="number" min="-2000" max="2000" step="1" value="-96" required />
             </div>
             <div class="field">
               <label for="param-dy" data-i18n="parameters.paramDy">dy (units)</label>
-              <input id="param-dy" type="number" min="-2000" max="2000" step="1" value="-135" required />
+              <input id="param-dy" type="number" min="-2000" max="2000" step="1" value="-214" required />
             </div>
             <div class="field">
               <label for="param-advance" data-i18n="parameters.paramAdvance">advance (units)</label>
-              <input id="param-advance" type="number" min="0" max="4000" step="1" value="800" required />
+              <input id="param-advance" type="number" min="0" max="4000" step="1" value="960" required />
             </div>
             <div class="field">
               <label for="param-ascent" data-i18n="parameters.paramAscent">ascent</label>
-              <input id="param-ascent" type="number" min="-1000" max="4000" step="1" value="745" required />
+              <input id="param-ascent" type="number" min="-1000" max="4000" step="1" value="842" required />
             </div>
             <div class="field">
               <label for="param-descent" data-i18n="parameters.paramDescent">descent</label>
-              <input id="param-descent" type="number" min="-4000" max="1000" step="1" value="-55" required />
+              <input id="param-descent" type="number" min="-4000" max="1000" step="1" value="-118" required />
             </div>
             <div class="field">
               <label for="param-lineGap" data-i18n="parameters.paramLineGap">lineGap</label>
@@ -415,19 +416,19 @@
             </div>
             <div class="field">
               <label for="param-capHeight" data-i18n="parameters.paramCapHeight">capHeight</label>
-              <input id="param-capHeight" type="number" min="0" max="4000" step="1" value="690" required />
+              <input id="param-capHeight" type="number" min="0" max="4000" step="1" value="724" required />
             </div>
             <div class="field">
               <label for="param-xHeight" data-i18n="parameters.paramXHeight">xHeight</label>
-              <input id="param-xHeight" type="number" min="0" max="4000" step="1" value="690" required />
+              <input id="param-xHeight" type="number" min="0" max="4000" step="1" value="724" required />
             </div>
             <div class="field">
               <label for="param-winAscent" data-i18n="parameters.paramWinAscent">winAscent</label>
-              <input id="param-winAscent" type="number" min="0" max="5000" step="1" value="825" required />
+              <input id="param-winAscent" type="number" min="0" max="5000" step="1" value="968" required />
             </div>
             <div class="field">
               <label for="param-winDescent" data-i18n="parameters.paramWinDescent">winDescent</label>
-              <input id="param-winDescent" type="number" min="0" max="5000" step="1" value="149" required />
+              <input id="param-winDescent" type="number" min="0" max="5000" step="1" value="231" required />
             </div>
           </div>
         </div>

@@ -18,6 +18,7 @@ from fontTools.ttLib import TTFont
 
 from tools.calibrator.engine import (
     BASELINE_PARAMS,
+    BASE_SCALE,
     CalibrationEngine,
     IconLimitError,
     InvalidAxisError,
@@ -60,11 +61,11 @@ class CalibrationEngineTests(unittest.TestCase):
         os2 = font["OS/2"]
         self.assertEqual(
             (hhea.ascent, hhea.descent, hhea.lineGap),
-            (745, -55, 0),
+            (842, -118, 0),
         )
-        self.assertEqual((os2.sTypoAscender, os2.sTypoDescender, os2.sTypoLineGap), (745, -55, 0))
-        self.assertEqual((os2.usWinAscent, os2.usWinDescent), (825, 149))
-        self.assertEqual((os2.sCapHeight, os2.sxHeight), (690, 690))
+        self.assertEqual((os2.sTypoAscender, os2.sTypoDescender, os2.sTypoLineGap), (842, -118, 0))
+        self.assertEqual((os2.usWinAscent, os2.usWinDescent), (968, 231))
+        self.assertEqual((os2.sCapHeight, os2.sxHeight), (724, 724))
 
         original_names = set(self.original.getGlyphOrder())
         output_names = font.getGlyphOrder()
@@ -91,18 +92,33 @@ class CalibrationEngineTests(unittest.TestCase):
             self.assertEqual(actual, expected)
 
     def test_upstream_origin_recovers_raw_coordinates(self) -> None:
-        params = {**BASELINE_PARAMS, "dx": 0, "dy": 0, "advance": 960}
+        params = {
+            **BASELINE_PARAMS,
+            "scale": 1.0,
+            "dx": 0,
+            "dy": 0,
+            "advance": 960,
+        }
         data = self.engine.transform_ttf("outlined", ["home", "square"], params)
         font = load_font(data)
+        self.assertEqual(pen_bounds(font, "info"), (80, 80, 880, 880))
+        self.assertEqual(pen_bounds(font, "home"), (160, 120, 800, 840))
+        self.assertEqual(font["hmtx"]["info"], (960, 80))
+        self.assertEqual(font["hmtx"]["home"], (960, 160))
         for glyph_name in ("home", "home.fill", "square"):
             original_glyph = self.original["glyf"][glyph_name]
             shifted = font["glyf"][glyph_name]
             self.assertEqual(
-                list(shifted.coordinates),
-                [(x + 80, y + 135) for x, y in original_glyph.coordinates],
+                (shifted.xMin, shifted.yMin, shifted.xMax, shifted.yMax),
+                tuple(
+                    round_half_up((value + offset) / BASE_SCALE)
+                    for value, offset in zip(
+                        (original_glyph.xMin, original_glyph.yMin, original_glyph.xMax, original_glyph.yMax),
+                        (96, 214, 96, 214),
+                        strict=True,
+                    )
+                ),
             )
-            original_advance, original_lsb = self.original["hmtx"][glyph_name]
-            self.assertEqual(font["hmtx"][glyph_name], (960, original_lsb + 80))
 
         self.assertEqual(pen_bounds(font, ".notdef"), pen_bounds(self.original, ".notdef"))
         self.assertEqual(pen_bounds(font, "space"), pen_bounds(self.original, "space"))
@@ -129,7 +145,7 @@ class CalibrationEngineTests(unittest.TestCase):
         sq_bounds = pen_bounds(font, "square")
         self.assertEqual(sq_bounds, (80, -20, 1160, 1060))
         original_lsb = self.original["hmtx"]["square"][1]
-        expected_lsb = round_half_up((original_lsb + 80) * 1.5 - 100)
+        expected_lsb = round_half_up((original_lsb + 96) / BASE_SCALE * 1.5 - 100)
         self.assertEqual(font["hmtx"]["square"], (1000, expected_lsb))
         hhea = font["hhea"]
         os2 = font["OS/2"]
@@ -153,7 +169,10 @@ class CalibrationEngineTests(unittest.TestCase):
                 else:
                     self.assertEqual(
                         scaled_coords[index],
-                        (round_half_up(delta[0] * 1.5), round_half_up(delta[1] * 1.5)),
+                        (
+                            round_half_up(delta[0] / BASE_SCALE * 1.5),
+                            round_half_up(delta[1] / BASE_SCALE * 1.5),
+                        ),
                     )
             self.assertEqual(list(original_coords[-4:]), list(scaled_coords[-4:]))
             self.assertNotEqual(scaled_coords, original_coords)
@@ -165,7 +184,7 @@ class CalibrationEngineTests(unittest.TestCase):
         base_home = base_response["icons"][0]
         self.assertFalse(base_home["fill"])
         self.assertEqual(base_home["glyph"], base_home["baseGlyph"])
-        self.assertEqual(base_home["bounds"]["height"], 0.75)
+        self.assertEqual(base_home["bounds"]["height"], 0.9)
 
         below_threshold = self.engine.measure_icons(
             "outlined", ["home"], BASELINE_PARAMS, {"FILL": 0.98}
@@ -202,7 +221,11 @@ class CalibrationEngineTests(unittest.TestCase):
         self.assertEqual(item["bounds"], expected["bounds"])
         self.assertEqual(item["advance"], expected["advance"])
         self.assertEqual(response["axes"], {"FILL": 1, "GRAD": 200, "opsz": 48, "wght": 700})
-        self.assertEqual(response["font"]["normalized"]["halfXHeight"], 0.359375)
+        self.assertAlmostEqual(
+            response["font"]["normalized"]["halfXHeight"],
+            362 / 960,
+            places=6,
+        )
 
     def test_dynamic_icon_addition_and_cached_transform_speed(self) -> None:
         first = self.engine.transform_ttf("outlined", ["home"], BASELINE_PARAMS)

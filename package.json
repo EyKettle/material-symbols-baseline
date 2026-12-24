@@ -63,6 +63,7 @@
   "main": "./src/index.js",
   "types": "./src/types/index.d.ts",
   "scripts": {
+    "benchmark": "python3 tools/calibrator/benchmark.py",
     "calibrate": "python3 tools/calibrator/server.py",
     "generate-icon-data": "python3 scripts/generate-icon-data.py assets src/types/icon-names.d.ts",
     "test": "node --test test/*.test.js"

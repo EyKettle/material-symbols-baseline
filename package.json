@@ -1,5 +1,5 @@
 {
-  "description": "Material Symbols corrected to align with text baseline and cap height — no container discipline, no CSS compensation.",
+  "description": "Material Symbols corrected to align with mixed CJK/Latin text and cap height — no container discipline, no CSS compensation.",
   "exports": {
     ".": {
       "types": "./src/types/index.d.ts",
@@ -45,7 +45,7 @@
     "*.css"
   ],
   "type": "module",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "engines": {
     "node": ">=22.12.0"
   },

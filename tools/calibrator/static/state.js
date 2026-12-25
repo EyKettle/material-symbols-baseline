@@ -1,0 +1,41 @@
+import { BASE_PARAMS, DEFAULT_RULERS } from "./constants.js";
+
+export const state = {
+  language: "zh-CN",
+  meta: null,
+  iconSet: new Set(),
+  variants: [],
+  variant: "outlined",
+  icons: ["square", "info", "home"],
+  activeIcon: "square",
+  axes: { FILL: 0, GRAD: 0, opsz: 24, wght: 400 },
+  parameters: { ...BASE_PARAMS },
+  customParams: { ...BASE_PARAMS },
+  mode: "linked",
+  linked: {
+    scale: 1.2,
+    targetCy: 362 / 960,
+    strategy: "proportional",
+    fixedAdvance: 960,
+  },
+  microscope: {
+    latin: "A",
+    chinese: "国",
+    mode: "overlay",
+    rulers: { ...DEFAULT_RULERS },
+  },
+  sandbox: {
+    latinFontId: null,
+    chineseFontId: null,
+    fontSize: 64,
+    customText: "点击 :home: 返回首页，或打开 :settings: 设置。",
+    showLineBoxes: true,
+    showIconBoxes: true,
+    showBaselines: true,
+  },
+  uploads: [],
+  uploadedBuffers: new Map(),
+  referenceFaces: new Map(),
+  metrics: null,
+  stateVersion: 0,
+};

@@ -190,6 +190,54 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(report["referenceFonts"]["cjk"]["family"], "Benchmark Fixture")
             self.assertTrue(report["candidates"][0]["raster"]["available"])
 
+    def test_em_px_bounds_and_reference_raster_reuse(self) -> None:
+        code, _, stderr = self.run_cli("--em-px", "4096", "--no-raster", "--icons", "home")
+        self.assertEqual(code, 2)
+        self.assertIn("at most", stderr)
+        code, _, stderr = self.run_cli("--em-px", "8", "--no-raster", "--icons", "home")
+        self.assertEqual(code, 2)
+        self.assertIn("at least", stderr)
+        with self.assertRaises(benchmark.BenchmarkError):
+            benchmark.run_benchmark(
+                self.engine,
+                benchmark.build_candidates(["mixed"]),
+                icons=["home"],
+                raster=False,
+                em_px=benchmark.MAX_EM_PX + 1,
+            )
+        if benchmark._raster_available() is not None:
+            self.skipTest("Pillow/numpy unavailable")
+        calls = []
+        original = benchmark._prepare_reference_raster
+
+        def wrapped(*args, **kwargs):
+            calls.append(args)
+            return original(*args, **kwargs)
+
+        with mock.patch.object(benchmark, "_prepare_reference_raster", side_effect=wrapped):
+            benchmark.run_benchmark(
+                self.engine,
+                benchmark.build_candidates(["mixed", "latin"]),
+                icons=["home"],
+                raster=True,
+                em_px=64,
+            )
+        self.assertEqual(len(calls), 1)
+
+    def test_reference_font_pil_instances_are_cached(self) -> None:
+        if benchmark._raster_available() is not None:
+            self.skipTest("Pillow/numpy unavailable")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "fixture.ttf"
+            path.write_bytes(build_test_font_bytes(family="Benchmark Cache"))
+            reference = benchmark.ReferenceFont(family="Benchmark Cache", path=path)
+            original = benchmark.ImageFont.truetype
+            with mock.patch.object(benchmark.ImageFont, "truetype", side_effect=original) as mocked:
+                first = reference.pil_font(24)
+                second = reference.pil_font(24)
+            self.assertIs(first, second)
+            self.assertEqual(mocked.call_count, 1)
+
     def test_raster_unavailable_degrades_gracefully(self) -> None:
         with mock.patch.object(
             benchmark, "_raster_available", return_value="Pillow and numpy missing"
@@ -206,6 +254,34 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(candidate["raster"]["reason"], "Pillow and numpy missing")
         markdown = benchmark.format_markdown(report)
         self.assertIn("raster unavailable", markdown)
+
+    def test_icon_glyph_names_reuses_engine_state_without_opening_woff2(self) -> None:
+        engine = mock.Mock()
+        engine.icon_glyph_names.return_value = {"home": "home_base"}
+        with mock.patch.object(benchmark, "TTFont", side_effect=AssertionError("unexpected font open")):
+            names = benchmark._icon_glyph_names(engine, "outlined", ["home"])
+        self.assertEqual(names, {"home": "home_base"})
+        engine.icon_glyph_names.assert_called_once_with("outlined", ["home"])
+
+        if benchmark._raster_available() is not None:
+            self.skipTest("Pillow/numpy unavailable")
+        original = benchmark.TTFont
+        opened_paths: list[str] = []
+
+        def tracking(name, *args, **kwargs):
+            if isinstance(name, (str, Path)):
+                opened_paths.append(str(name))
+            return original(name, *args, **kwargs)
+
+        with mock.patch.object(benchmark, "TTFont", side_effect=tracking):
+            benchmark.run_benchmark(
+                self.engine,
+                benchmark.build_candidates(["mixed", "latin"]),
+                icons=["home"],
+                raster=True,
+                em_px=64,
+            )
+        self.assertEqual(opened_paths, [])
 
 
 if __name__ == "__main__":

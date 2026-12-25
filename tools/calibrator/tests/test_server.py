@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import http.client
 import json
 import os
@@ -29,6 +30,7 @@ for entry in (ROOT, TESTS_DIR):
 from fontTools.ttLib import TTFont
 
 from font_fixture import build_dual_ttc_bytes, build_test_font_bytes
+from tools.calibrator import server as server_module
 from tools.calibrator.server import CalibratorApp, create_server
 
 
@@ -128,6 +130,25 @@ class CalibratorServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(headers["content-type"].startswith("text/javascript"))
         script = data.decode("utf-8")
+        status, headers, data = self.request("GET", "/static/i18n.js")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["content-type"].startswith("text/javascript"))
+        i18n_source = data.decode("utf-8")
+        self.assertIn("export const dictionaries", i18n_source)
+        self.assertIn("export function t(", i18n_source)
+
+        scripts = {"app.js": script, "i18n.js": i18n_source}
+        static_dir = ROOT / "tools" / "calibrator" / "static"
+        disk_files = {path.name for path in static_dir.iterdir() if path.is_file()}
+        self.assertEqual(set(server_module.STATIC_FILES), disk_files)
+        for filename in sorted(disk_files):
+            if filename in ("index.html", "styles.css", "app.js", "i18n.js"):
+                continue
+            status, headers, module_data = self.request("GET", f"/static/{filename}")
+            self.assertEqual(status, 200, filename)
+            self.assertTrue(headers["content-type"].startswith("text/javascript"), filename)
+            scripts[filename] = module_data.decode("utf-8")
+        all_scripts = "\n".join(scripts.values())
         for symbol in (
             "new FontFace(",
             "ResizeObserver",
@@ -137,33 +158,37 @@ class CalibratorServerTests(unittest.TestCase):
             "baseline-probe",
             "document.fonts",
         ):
-            self.assertIn(symbol, script)
-        self.assertNotIn("user-select", script)
-        self.assertNotIn("slice(0, 32)", script)
-        self.assertIn("targetCyFromParameters", script)
-        self.assertIn("const isCollection =", script)
+            self.assertIn(symbol, all_scripts)
+        for source in scripts.values():
+            self.assertNotIn("user-select", source)
+            self.assertNotIn("slice(0, 32)", source)
+            self.assertNotIn("not present in the unpatched script", source)
+        self.assertIn("targetCyFromParameters", scripts["parameters.js"])
+        self.assertIn("const isCollection =", scripts["fonts.js"])
         self.assertIn('from "./i18n.js"', script)
-        self.assertIn("SCALE = ${params.scale}", script)
-        self.assertNotIn("not present in the unpatched script", script)
-        self.assertIn("winAscent: 1062", script)
-        self.assertIn("winDescent: 91", script)
+        self.assertIn("SCALE = ${params.scale}", scripts["serialization.js"])
+        self.assertIn("winAscent: 1062", scripts["parameters.js"])
+        self.assertIn("winDescent: 91", scripts["parameters.js"])
+        self.assertIn("iconSearchSequence", scripts["icons.js"])
+        self.assertIn("measureOverlayGeometry", scripts["overlay.js"])
+        self.assertIn("globalListenersAttached", scripts["overlay.js"])
+        self.assertIn("disposeOverlayObservers", scripts["overlay.js"])
+        self.assertIn("trimReferenceFaces", scripts["fonts.js"])
+        self.assertIn("rememberUploadBuffer", scripts["fonts.js"])
+        self.assertIn("setLanguageHandler", scripts["parameters.js"])
+        self.assertIn("pagehide", script)
         node = shutil.which("node")
         if node:
-            for filename in ("app.js", "i18n.js"):
+            for filename in sorted(disk_files):
+                if not filename.endswith(".js"):
+                    continue
                 result = subprocess.run(
-                    [node, "--check", str(ROOT / "tools" / "calibrator" / "static" / filename)],
+                    [node, "--check", str(static_dir / filename)],
                     capture_output=True,
                     text=True,
                     timeout=30,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-
-        status, headers, data = self.request("GET", "/static/i18n.js")
-        self.assertEqual(status, 200)
-        self.assertTrue(headers["content-type"].startswith("text/javascript"))
-        i18n_source = data.decode("utf-8")
-        self.assertIn("export const dictionaries", i18n_source)
-        self.assertIn("export function t(", i18n_source)
 
         for bad_path in (
             "/static/nope.js",
@@ -489,6 +514,87 @@ class CalibratorServerTests(unittest.TestCase):
         self.assertAlmostEqual(latin["advance"], 1.8)
         self.assertAlmostEqual(latin["height"], 0.717)
         self.assertEqual(latin["font"]["family"], "Dual Face One")
+
+    def test_request_timeouts_body_guard_and_concurrency_limit(self) -> None:
+        self.assertEqual(server_module.RequestHandler.timeout, server_module.REQUEST_TIMEOUT)
+        self.assertEqual(
+            server_module.CalibratorHTTPServer.max_concurrent_requests,
+            server_module.MAX_CONCURRENT_REQUESTS,
+        )
+        fake = type("FakeHandler", (), {"rfile": BytesIO(b"abc")})()
+        with self.assertRaises(server_module.HttpError) as ctx:
+            server_module.RequestHandler._read_body(fake, 5)
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (400, "incomplete_body"))
+
+        class SlowReader(BytesIO):
+            def read(self, size: int = -1) -> bytes:
+                return super().read(1)
+
+        slow = type("SlowHandler", (), {"rfile": SlowReader(b"abc")})()
+        with mock.patch.object(server_module.time, "monotonic", side_effect=[0.0, 999.0]):
+            with self.assertRaises(server_module.HttpError) as ctx:
+                server_module.RequestHandler._read_body(slow, 5)
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (408, "request_timeout"))
+
+        dedicated = create_server("127.0.0.1", 0, app=self.app, quiet=True)
+        thread = threading.Thread(target=dedicated.serve_forever, daemon=True)
+        thread.start()
+        acquired = 0
+        try:
+            while dedicated._request_slots.acquire(blocking=False):
+                acquired += 1
+            self.assertEqual(acquired, server_module.MAX_CONCURRENT_REQUESTS)
+            with mock.patch.object(server_module, "REQUEST_SLOT_WAIT", 0.05):
+                with socket.create_connection(("127.0.0.1", dedicated.server_address[1]), timeout=5) as sock:
+                    sock.sendall(b"GET /api/meta HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                    raw = b""
+                    while True:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        raw += chunk
+            self.assertTrue(raw.startswith(b"HTTP/1.1 503 Service Unavailable"), raw[:80])
+        finally:
+            for _ in range(acquired):
+                dedicated._request_slots.release()
+            dedicated.shutdown()
+            dedicated.server_close()
+            thread.join(timeout=5)
+
+    def test_idle_keep_alive_connections_do_not_hold_request_slots(self) -> None:
+        dedicated = create_server("127.0.0.1", 0, app=self.app, quiet=True)
+        thread = threading.Thread(target=dedicated.serve_forever, daemon=True)
+        thread.start()
+        port = dedicated.server_address[1]
+        idle_connections: list[http.client.HTTPConnection] = []
+        try:
+            for _ in range(6):
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                connection.request("GET", "/api/meta", headers={"Connection": "keep-alive"})
+                response = connection.getresponse()
+                response.read()
+                self.assertEqual(response.status, 200)
+                idle_connections.append(connection)
+
+            def fetch(index: int) -> int:
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    connection.request("GET", "/api/icons", headers={"Connection": "close"})
+                    response = connection.getresponse()
+                    response.read()
+                    return response.status
+                finally:
+                    connection.close()
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+                statuses = list(executor.map(fetch, range(5)))
+            self.assertEqual(statuses, [200] * 5)
+        finally:
+            for connection in idle_connections:
+                connection.close()
+            dedicated.shutdown()
+            dedicated.server_close()
+            thread.join(timeout=5)
 
     def test_cli_boots_and_sigint_exits_cleanly(self) -> None:
         if os.name == "nt":

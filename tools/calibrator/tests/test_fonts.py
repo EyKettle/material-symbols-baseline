@@ -19,6 +19,7 @@ for entry in (ROOT, TESTS_DIR):
 from fontTools.ttLib import TTCollection, TTFont
 
 from font_fixture import build_dual_ttc_bytes, build_test_font_bytes
+from tools.calibrator import fonts as fonts_module
 from tools.calibrator.fonts import (
     FontTooLargeError,
     InvalidFontError,
@@ -132,6 +133,35 @@ class ReferenceFontTests(unittest.TestCase):
         with mock.patch("tools.calibrator.fonts.MAX_UPLOAD_BYTES", 10):
             with self.assertRaises(FontTooLargeError):
                 registry.register_upload(latin_bytes, "big.ttf")
+
+    def test_upload_and_export_caches_are_bounded(self) -> None:
+        latin_bytes = build_test_font_bytes(family="Cache Fixture")
+        registry = ReferenceFontRegistry(discover=False)
+        with mock.patch.object(fonts_module, "MAX_UPLOADED_FONTS", 2), mock.patch.object(
+            fonts_module, "MAX_UPLOADED_BYTES", 10_000_000
+        ):
+            first = registry.register_upload(latin_bytes, "one.ttf")
+            second = registry.register_upload(latin_bytes, "two.ttf")
+            third = registry.register_upload(latin_bytes, "three.ttf")
+            ids = [item["id"] for item in registry.list_fonts()["latin"]]
+            self.assertNotIn(first["id"], ids)
+            self.assertIn(second["id"], ids)
+            self.assertIn(third["id"], ids)
+            with self.assertRaises(UnknownFontError):
+                registry.get_record(first["id"])
+        with mock.patch.object(fonts_module, "EXPORT_CACHE_MAX_ENTRIES", 2), mock.patch.object(
+            fonts_module, "EXPORT_CACHE_MAX_BYTES", 10_000_000
+        ):
+            export_registry = ReferenceFontRegistry(discover=False)
+            first = export_registry.register_upload(latin_bytes, "a.ttf")
+            second = export_registry.register_upload(latin_bytes, "b.ttf")
+            third = export_registry.register_upload(latin_bytes, "c.ttf")
+            export_registry.file_bytes(first["id"])
+            export_registry.file_bytes(second["id"])
+            export_registry.file_bytes(third["id"])
+            self.assertLessEqual(len(export_registry._export_cache), 2)
+            self.assertNotIn(first["id"], export_registry._export_cache)
+            self.assertIn(third["id"], export_registry._export_cache)
 
     def test_upload_ttc_exports_selected_face_as_single_sfnt(self) -> None:
         registry = ReferenceFontRegistry(discover=False)

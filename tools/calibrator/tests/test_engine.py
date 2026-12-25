@@ -19,6 +19,7 @@ from fontTools.ttLib import TTFont
 from tools.calibrator.engine import (
     BASELINE_PARAMS,
     BASE_SCALE,
+    SUBSET_CACHE_MAX_ICONS,
     CalibrationEngine,
     IconLimitError,
     InvalidAxisError,
@@ -99,7 +100,7 @@ class CalibrationEngineTests(unittest.TestCase):
             "dy": 0,
             "advance": 960,
         }
-        data = self.engine.transform_ttf("outlined", ["home", "square"], params)
+        data = self.engine.transform_ttf("outlined", ["home", "square", "info"], params)
         font = load_font(data)
         self.assertEqual(pen_bounds(font, "info"), (80, 80, 880, 880))
         self.assertEqual(pen_bounds(font, "home"), (160, 120, 800, 840))
@@ -242,6 +243,23 @@ class CalibrationEngineTests(unittest.TestCase):
             self.engine.transform_ttf("outlined", ["home"], BASELINE_PARAMS)
             durations.append(time.perf_counter() - start)
         self.assertLess(max(durations), 0.1, f"cached transforms took {durations}")
+
+    def test_parameters_reject_booleans_and_subset_cache_is_bounded(self) -> None:
+        with self.assertRaises(InvalidParameterError):
+            normalize_parameters({"scale": True})
+        with self.assertRaises(InvalidParameterError):
+            normalize_parameters({"dy": False})
+        state = self.engine._state("outlined")
+        state._subset_icons = set()
+        state._subset_bytes = None
+        names = self.engine.icon_names("outlined")
+        first = names[:SUBSET_CACHE_MAX_ICONS]
+        second = names[SUBSET_CACHE_MAX_ICONS : SUBSET_CACHE_MAX_ICONS * 2]
+        self.engine.transform_ttf("outlined", first, BASELINE_PARAMS)
+        self.assertEqual(len(state._subset_icons), SUBSET_CACHE_MAX_ICONS)
+        self.engine.transform_ttf("outlined", second, BASELINE_PARAMS)
+        self.assertEqual(state._subset_icons, set(second))
+        self.assertLessEqual(len(state._subset_icons), SUBSET_CACHE_MAX_ICONS)
 
     def test_validation_errors_and_search(self) -> None:
         meta = self.engine.metadata()

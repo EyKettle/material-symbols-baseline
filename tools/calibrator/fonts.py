@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections import OrderedDict
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,11 @@ except ImportError:  # Running as a script from tools/calibrator.
 
 FONT_EXTENSIONS = {".ttf", ".otf", ".ttc", ".woff2"}
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+MAX_UPLOADED_FONTS = 8
+MAX_UPLOADED_BYTES = 64 * 1024 * 1024
+FONT_CACHE_MAX_ENTRIES = 32
+EXPORT_CACHE_MAX_ENTRIES = 64
+EXPORT_CACHE_MAX_BYTES = 64 * 1024 * 1024
 
 LATIN_FAMILY_PREFERENCES = (
     "noto sans",
@@ -297,8 +303,10 @@ class ReferenceFontRegistry:
     def __init__(self, discover: bool = True) -> None:
         self._lock = threading.RLock()
         self._records: dict[str, dict[str, Any]] = {}
-        self._font_cache: dict[str, TTFont] = {}
-        self._export_cache: dict[str, tuple[bytes, str]] = {}
+        self._font_cache: OrderedDict[str, TTFont] = OrderedDict()
+        self._export_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+        self._export_cache_bytes = 0
+        self._upload_ids: list[str] = []
         self._latin_ids: list[str] = []
         self._cjk_ids: list[str] = []
         if discover:
@@ -499,12 +507,46 @@ class ReferenceFontRegistry:
                 raise UnknownFontError(f"unknown font id: {font_id}")
             return record
 
+    def _trim_export_cache(self) -> None:
+        while len(self._export_cache) > 1 and (
+            len(self._export_cache) > EXPORT_CACHE_MAX_ENTRIES
+            or self._export_cache_bytes > EXPORT_CACHE_MAX_BYTES
+        ):
+            _, (evicted, _) = self._export_cache.popitem(last=False)
+            self._export_cache_bytes -= len(evicted)
+
+    def _evict_upload(self, font_id: str) -> None:
+        record = self._records.get(font_id)
+        if record is None or record.get("source") != "upload":
+            return
+        self._records.pop(font_id, None)
+        if font_id in self._upload_ids:
+            self._upload_ids.remove(font_id)
+        font = self._font_cache.pop(font_id, None)
+        if font is not None:
+            try:
+                font.close()
+            except Exception:
+                pass
+        cached = self._export_cache.pop(font_id, None)
+        if cached is not None:
+            self._export_cache_bytes -= len(cached[0])
+
+    def _trim_uploads(self) -> None:
+        while self._upload_ids and (
+            len(self._upload_ids) > MAX_UPLOADED_FONTS
+            or sum(len(self._records[fid].get("bytes") or b"") for fid in self._upload_ids) > MAX_UPLOADED_BYTES
+        ):
+            oldest = self._upload_ids[0]
+            self._evict_upload(oldest)
+
     def file_bytes(self, font_id: str) -> tuple[bytes, str]:
         """Return font bytes and a browser content type for a registered font."""
         record = self.get_record(font_id)
         with self._lock:
             cached = self._export_cache.get(font_id)
             if cached is not None:
+                self._export_cache.move_to_end(font_id)
                 return cached
             if record["bytes"] is not None:
                 data = record["bytes"]
@@ -527,13 +569,18 @@ class ReferenceFontRegistry:
                 }
                 content_type = content_types.get(suffix, "application/octet-stream")
             exported = (data, content_type)
-            self._export_cache[font_id] = exported
+            if len(data) <= EXPORT_CACHE_MAX_BYTES:
+                self._export_cache[font_id] = exported
+                self._export_cache_bytes += len(data)
+                self._trim_export_cache()
             return exported
 
     def _load_font(self, record: dict[str, Any]) -> TTFont:
         with self._lock:
-            cached = self._font_cache.get(record["id"])
+            font_id = record["id"]
+            cached = self._font_cache.get(font_id)
             if cached is not None:
+                self._font_cache.move_to_end(font_id)
                 return cached
             if record["bytes"] is not None:
                 font = TTFont(
@@ -547,7 +594,16 @@ class ReferenceFontRegistry:
                     fontNumber=record["index"],
                     recalcTimestamp=False,
                 )
-            self._font_cache[record["id"]] = font
+            self._font_cache[font_id] = font
+            while len(self._font_cache) > FONT_CACHE_MAX_ENTRIES:
+                evicted_id, evicted_font = self._font_cache.popitem(last=False)
+                if evicted_id == font_id:
+                    self._font_cache[font_id] = evicted_font
+                    break
+                try:
+                    evicted_font.close()
+                except Exception:
+                    pass
             return font
 
     def register_upload(
@@ -602,7 +658,9 @@ class ReferenceFontRegistry:
             }
             with self._lock:
                 self._records[font_id] = record
+                self._upload_ids.append(font_id)
                 self._font_cache[font_id] = font
+                self._trim_uploads()
             return public
         except (InvalidFontError, FontTooLargeError, InvalidFontIndexError):
             raise

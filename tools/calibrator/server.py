@@ -8,6 +8,7 @@ import math
 import signal
 import sys
 import threading
+import time
 import traceback
 import urllib.parse
 import webbrowser
@@ -33,6 +34,19 @@ STATIC_FILES = {
     "styles.css": "text/css; charset=utf-8",
     "i18n.js": "text/javascript; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    "constants.js": "text/javascript; charset=utf-8",
+    "feedback.js": "text/javascript; charset=utf-8",
+    "fonts.js": "text/javascript; charset=utf-8",
+    "icons.js": "text/javascript; charset=utf-8",
+    "localization.js": "text/javascript; charset=utf-8",
+    "microscope.js": "text/javascript; charset=utf-8",
+    "overlay.js": "text/javascript; charset=utf-8",
+    "parameters.js": "text/javascript; charset=utf-8",
+    "readout.js": "text/javascript; charset=utf-8",
+    "serialization.js": "text/javascript; charset=utf-8",
+    "session.js": "text/javascript; charset=utf-8",
+    "state.js": "text/javascript; charset=utf-8",
+    "utils.js": "text/javascript; charset=utf-8",
 }
 
 PARAMETER_KEYS = tuple(engine_module.BASELINE_PARAMS.keys())
@@ -42,6 +56,11 @@ METRICS_KEYS = set(
 )
 FONT_KEYS = {"variant", "icons", *PARAMETER_KEYS}
 MAX_QUERY_LENGTH = 8192
+MAX_CONCURRENT_REQUESTS = 8
+REQUEST_SLOT_WAIT = 1.0
+REQUEST_TIMEOUT = 15.0
+REQUEST_BODY_TIMEOUT = 30.0
+BODY_CHUNK_SIZE = 64 * 1024
 
 
 class HttpError(Exception):
@@ -172,10 +191,21 @@ class CalibratorApp:
 class CalibratorHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    max_concurrent_requests = MAX_CONCURRENT_REQUESTS
 
     def __init__(self, address: tuple[str, int], app: CalibratorApp) -> None:
         self.app = app
+        self._request_slots = threading.BoundedSemaphore(self.max_concurrent_requests)
         super().__init__(address, RequestHandler)
+
+    def acquire_request_slot(self, timeout: float | None = None) -> bool:
+        return self._request_slots.acquire(
+            blocking=True,
+            timeout=REQUEST_SLOT_WAIT if timeout is None else timeout,
+        )
+
+    def release_request_slot(self) -> None:
+        self._request_slots.release()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         if sys.exc_info()[0] in (BrokenPipeError, ConnectionResetError):
@@ -186,6 +216,7 @@ class CalibratorHTTPServer(ThreadingHTTPServer):
 class RequestHandler(BaseHTTPRequestHandler):
     server: CalibratorHTTPServer
     protocol_version = "HTTP/1.1"
+    timeout = REQUEST_TIMEOUT
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         if not self.server.app.quiet:
@@ -312,6 +343,23 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         self._serve_static()
 
+    def _read_body(self, length: int) -> bytes:
+        deadline = time.monotonic() + REQUEST_BODY_TIMEOUT
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining > 0:
+            if time.monotonic() > deadline:
+                raise HttpError(408, "request_timeout", "request body timed out")
+            chunk = self.rfile.read(min(BODY_CHUNK_SIZE, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        if len(data) != length:
+            raise HttpError(400, "incomplete_body", "uploaded font was truncated")
+        return data
+
     def _handle_post(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(parsed.path)
@@ -330,9 +378,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             raise HttpError(400, "invalid_font", "uploaded font is empty")
         if length > fonts_module.MAX_UPLOAD_BYTES:
             raise HttpError(413, "font_too_large", "uploaded font exceeds the size limit")
-        data = self.rfile.read(length)
-        if len(data) != length:
-            raise HttpError(400, "incomplete_body", "uploaded font was truncated")
+        data = self._read_body(length)
         index_value = _parse_number(query, "index", 0, 0, 65535)
         name = _query_single(query, "name") or ""
         if len(name) > 160:
@@ -345,6 +391,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._send_json(201, {"font": descriptor})
 
     def _dispatch(self, handler: Any) -> None:
+        if not self.server.acquire_request_slot():
+            self.close_connection = True
+            try:
+                self._send_error(503, "server_busy", "too many concurrent requests")
+            except OSError:
+                pass
+            return
         try:
             handler()
         except HttpError as error:
@@ -352,6 +405,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_error(error.status, error.code, error.message)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
+        except TimeoutError:
+            self.close_connection = True
+            try:
+                self._send_error(408, "request_timeout", "request timed out")
+            except OSError:
+                pass
         except (CalibrationError, FontError) as error:
             self.close_connection = True
             self._send_error(400, getattr(error, "code", "invalid_request"), str(error))
@@ -360,6 +419,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             if not self.server.app.quiet:
                 traceback.print_exc()
             self._send_error(500, "internal_error", f"internal error: {error.__class__.__name__}")
+        finally:
+            self.server.release_request_slot()
 
     def do_GET(self) -> None:  # noqa: N802
         self._dispatch(self._handle_get)

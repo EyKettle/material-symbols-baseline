@@ -12,7 +12,7 @@ import json
 import math
 import statistics
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -96,6 +96,9 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 
+MIN_EM_PX = 16
+MAX_EM_PX = 1024
+
 CSS_SIZES: dict[int, float] = {
     12: 0.06,
     13: 0.06,
@@ -126,6 +129,7 @@ class ReferenceFont:
     path: Path | None = None
     data: bytes | None = None
     index: int = 0
+    _pil_cache: dict[int, Any] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def describe(self) -> dict[str, Any]:
         result = {"family": self.family, "index": self.index}
@@ -134,13 +138,19 @@ class ReferenceFont:
         return result
 
     def pil_font(self, size: int) -> Any:
+        cached = self._pil_cache.get(size)
+        if cached is not None:
+            return cached
         if ImageFont is None:
             raise RuntimeError("Pillow is not installed")
         if self.data is not None:
-            return ImageFont.truetype(BytesIO(self.data), size=size, index=self.index)
-        if self.path is None:
+            font = ImageFont.truetype(BytesIO(self.data), size=size, index=self.index)
+        elif self.path is None:
             raise BenchmarkError("reference font has no path or bytes")
-        return ImageFont.truetype(str(self.path), size=size, index=self.index)
+        else:
+            font = ImageFont.truetype(str(self.path), size=size, index=self.index)
+        self._pil_cache[size] = font
+        return font
 
 
 def linked_parameters(scale: float, target_cy: float) -> dict[str, float | int]:
@@ -268,15 +278,7 @@ def measure_vector(engine: CalibrationEngine, variant: str, icons: Sequence[str]
 
 
 def _icon_glyph_names(engine: CalibrationEngine, variant: str, icons: Sequence[str]) -> dict[str, str]:
-    asset_path = engine.assets_dir / f"material-symbols-{variant}.woff2"
-    data_path = engine.assets_dir / f"icon-data-{variant}.json"
-    font = TTFont(asset_path, lazy=True, recalcTimestamp=False)
-    try:
-        order = font.getGlyphOrder()
-    finally:
-        font.close()
-    icon_data = json.loads(data_path.read_text(encoding="utf-8"))
-    return {name: order[icon_data[name][0]] for name in icons}
+    return engine.icon_glyph_names(variant, icons)
 
 
 def build_pua_font(
@@ -466,6 +468,43 @@ def weighted_p90(samples: Sequence[tuple[float, float]]) -> float | None:
     return round(ordered[-1][1], 4)
 
 
+def _prepare_reference_raster(
+    latin_ref: ReferenceFont | None,
+    chinese_ref: ReferenceFont | None,
+    em_px: int,
+) -> dict[str, Any]:
+    reference_strokes: dict[str, Any] = {"latin": None, "cjk": None}
+    if latin_ref is not None:
+        try:
+            ref_font = latin_ref.pil_font(em_px)
+            reference_strokes["latin"] = summarize(
+                value
+                for char in LATIN_STROKE_CHARS
+                if (value := morphological_stroke_width(ref_font, char, em_px)) is not None
+            )
+        except Exception:
+            reference_strokes["latin"] = None
+    if chinese_ref is not None:
+        try:
+            ref_font = chinese_ref.pil_font(em_px)
+            reference_strokes["cjk"] = summarize(
+                value
+                for char in CJK_STROKE_CHARS
+                if (value := morphological_stroke_width(ref_font, char, em_px)) is not None
+            )
+        except Exception:
+            reference_strokes["cjk"] = None
+
+    px_weights = _pixel_weight_map()
+    ref_cache: dict[int, dict[str, dict[str, float] | None]] = {}
+    for px in px_weights:
+        ref_cache[px] = {
+            "zh": _reference_visuals(chinese_ref, UI_ZH_WORDS, px) if chinese_ref else None,
+            "en": _reference_visuals(latin_ref, UI_EN_WORDS, px) if latin_ref else None,
+        }
+    return {"strokes": reference_strokes, "pxWeights": px_weights, "refCache": ref_cache}
+
+
 def measure_raster(
     engine: CalibrationEngine,
     variant: str,
@@ -475,6 +514,7 @@ def measure_raster(
     chinese_ref: ReferenceFont | None,
     em_px: int,
     include_raster: bool,
+    reference_raster: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not include_raster:
         return {"available": False, "reason": "disabled by --no-raster"}
@@ -494,40 +534,15 @@ def measure_raster(
         if stroke is not None:
             icon_stroke.append(stroke)
 
+    prepared = reference_raster or _prepare_reference_raster(latin_ref, chinese_ref, em_px)
     strokes: dict[str, Any] = {
         "icons": summarize(icon_stroke),
-        "latin": None,
-        "cjk": None,
+        "latin": prepared["strokes"]["latin"],
+        "cjk": prepared["strokes"]["cjk"],
         "croftonDirections": 4,
     }
-    if latin_ref is not None:
-        try:
-            ref_font = latin_ref.pil_font(em_px)
-            strokes["latin"] = summarize(
-                value
-                for char in LATIN_STROKE_CHARS
-                if (value := morphological_stroke_width(ref_font, char, em_px)) is not None
-            )
-        except Exception:
-            strokes["latin"] = None
-    if chinese_ref is not None:
-        try:
-            ref_font = chinese_ref.pil_font(em_px)
-            strokes["cjk"] = summarize(
-                value
-                for char in CJK_STROKE_CHARS
-                if (value := morphological_stroke_width(ref_font, char, em_px)) is not None
-            )
-        except Exception:
-            strokes["cjk"] = None
-
-    px_weights = _pixel_weight_map()
-    ref_cache: dict[int, dict[str, dict[str, float] | None]] = {}
-    for px in px_weights:
-        ref_cache[px] = {
-            "zh": _reference_visuals(chinese_ref, UI_ZH_WORDS, px) if chinese_ref else None,
-            "en": _reference_visuals(latin_ref, UI_EN_WORDS, px) if latin_ref else None,
-        }
+    px_weights = prepared["pxWeights"]
+    ref_cache = prepared["refCache"]
 
     rows = []
     weighted = {
@@ -647,10 +662,15 @@ def run_benchmark(
     em_px: int = 480,
     require_raster: bool = False,
 ) -> dict[str, Any]:
+    if em_px < MIN_EM_PX:
+        raise BenchmarkError(f"--em-px must be at least {MIN_EM_PX}")
+    if em_px > MAX_EM_PX:
+        raise BenchmarkError(f"--em-px must be at most {MAX_EM_PX}")
     icons = list(icons)
     engine.validate_icons(variant, icons)
     latin_ref = None
     chinese_ref = None
+    reference_raster = None
     if raster:
         registry = ReferenceFontRegistry()
         latin_ref = _resolve_reference_font(registry, "latin", latin_font)
@@ -668,6 +688,8 @@ def run_benchmark(
                 raise BenchmarkError(
                     f"--require-raster needs reference fonts; missing: {', '.join(missing)}"
                 )
+        if _raster_available() is None:
+            reference_raster = _prepare_reference_raster(latin_ref, chinese_ref, em_px)
     results = []
     for candidate in candidates:
         params = candidate["parameters"]
@@ -681,6 +703,7 @@ def run_benchmark(
             chinese_ref,
             em_px,
             raster,
+            reference_raster,
         )
         results.append(
             {
@@ -841,8 +864,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.icons
             else list(SAMPLE_ICONS)
         )
-        if args.em_px < 16:
-            raise BenchmarkError("--em-px must be at least 16")
+        if args.em_px < MIN_EM_PX:
+            raise BenchmarkError(f"--em-px must be at least {MIN_EM_PX}")
+        if args.em_px > MAX_EM_PX:
+            raise BenchmarkError(f"--em-px must be at most {MAX_EM_PX}")
         repo_root = Path(__file__).resolve().parents[2]
         engine = CalibrationEngine(repo_root / "assets")
         report = run_benchmark(

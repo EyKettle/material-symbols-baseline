@@ -24,6 +24,7 @@ BASE_SCALE = 1.2
 BASE_DX = -96
 BASE_DY = -214
 MAX_ICONS = 64
+SUBSET_CACHE_MAX_ICONS = 64
 
 BASELINE_PARAMS: dict[str, float | int] = {
     "scale": BASE_SCALE,
@@ -108,7 +109,9 @@ def normalize_parameters(raw: Mapping[str, Any] | None = None) -> dict[str, floa
         for key, value in raw.items():
             if key not in BASELINE_PARAMS:
                 raise InvalidParameterError(f"unknown parameter: {key}")
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if isinstance(value, bool):
+                raise InvalidParameterError(f"{key} must be a number")
+            if not isinstance(value, (int, float)):
                 try:
                     value = float(value)
                 except (TypeError, ValueError) as error:
@@ -387,9 +390,11 @@ class _VariantState:
             wanted = set(requested_icons)
             if self._subset_bytes is not None and wanted <= self._subset_icons:
                 return self._subset_bytes
+            combined_icons = self._subset_icons | wanted
+            if len(combined_icons) > SUBSET_CACHE_MAX_ICONS:
+                combined_icons = wanted
 
             glyph_names: set[str] = set(self._skip_glyphs or set())
-            combined_icons = self._subset_icons | wanted
             for icon_name in combined_icons:
                 base_name, fill_name = self._icon_glyphs[icon_name]
                 glyph_names.add(base_name)
@@ -454,6 +459,10 @@ class CalibrationEngine:
 
     def icon_names(self, variant: str = "outlined") -> tuple[str, ...]:
         return self._state(variant).icon_names
+
+    def icon_glyph_names(self, variant: str, icons: Sequence[str]) -> dict[str, str]:
+        state = self._state(variant)
+        return {name: state.icon_glyphs(name)[0] for name in icons}
 
     def validate_icons(self, variant: str, icons: Sequence[str]) -> list[str]:
         state = self._state(variant)

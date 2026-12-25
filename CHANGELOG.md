@@ -7,6 +7,18 @@ Automated patch releases that only refresh upstream Google Fonts assets are omit
 
 ## [Unreleased]
 
+### Changed
+
+- Split the calibrator workbench frontend into native ES modules and reuse candidate-independent reference font rasterization across benchmark candidates; `--em-px` is now bounded to `16`–`1024`.
+
+### Fixed
+
+- Release HarfBuzz WASM objects and buffers deterministically during font subsetting, reject null WASM allocations, serialize concurrent subset calls, and reuse decoded source font bytes, eliminating repeated WOFF2 decoding and WASM out-of-memory failures during repeated 300-icon subsetting.
+- Add a fast path for SFNT metric rewriting that avoids re-encoding unchanged simple glyph contours during constant vertical translation, and serve dev font responses with deterministic `ETag`/`If-None-Match` `304` negotiation and immediate cache invalidation on server restart.
+- Prune scanner resolution to local bindings that can reference the target package, bound module-info and export-trace memoization, skip unrelated `node_modules` traversal, treat externalized and virtual modules as definite non-targets, exclude `node_modules` and build output from default scan globs, fold only `const` bindings into static props, invalidate overridden JSX spread keys, and remove the unused `src/options.js` import.
+- Bound calibrator upload/export caches and engine subset cache, enforce request timeouts, request body limits and concurrent request limits in the calibrator server, reject boolean numeric parameters, fix icon search races and listener/timer/resource leaks, and batch overlay geometry reads before writes.
+- Correct the documented `latin` preset `usWin` metric value (`(850, 149)` at `960`-UPM equivalent, `(1020, 179)` at runtime `1152` UPM).
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

@@ -65,7 +65,9 @@ Three named presets correspond to the script targets above (parallel to [Apple S
 | --- | ---: | ---: | ---: | --- | ---: | ---: | --- | --- | --- |
 | `mixed` (default) | `1.2` | `0.3771` (`362/960`) | `0.377083` | `(-96, -214, 960)` | `0.900` | `1.000` | `(842, -118)` | `(968, 231)` | Mixed Chinese/English UI and general prose |
 | `cjk` | `1.2` | `0.3802` (`365/960`) | `0.380208` | `(-96, -211, 960)` | `0.900` | `1.000` | `(845, -115)` | `(971, 228)` | Dense CJK-only typography aligned to `+0.380 em` |
-| `latin` | `1.0` | `0.3594` (`345/960`) | `0.359375` | `(-80, -135, 800)` | `0.750` | `0.833` | `(745, -55)` | `(825, 149)` | Compact Latin-only UI aligned to cap center (`0.1.x` baseline) |
+| `latin` | `1.0` | `0.3594` (`345/960`) | `0.359375` | `(-80, -135, 800)` | `0.750` | `0.833` | `(745, -55)` | `(850, 149)` | Compact Latin-only UI aligned to cap center (`0.1.x` baseline) |
+
+Vertical metric columns are normalized to `960` UPM; at `latin`'s runtime `unitsPerEm = 1152`, the emitted tables contain `hhea`/typo `(894, -66)` and `usWin` `(1020, 179)`.
 
 Four constraints fix `mixed` (`scale = 1.2`, `dy = -214`) over neighbouring continuous ratios:
 

@@ -129,6 +129,41 @@ test('CSS matching follows CSS semantics for lists, case, nesting and keywords',
   )
 })
 
+test('CSS scan keeps parent selectors through grouping rules and skips none and normal', async () => {
+  const { s } = createScanBuilder()
+  const rule = s.css('.btn::before').property('content')
+  const hits = await scanFile({
+    file: '/w/style.css',
+    root: '/w',
+    code: `
+      .btn, .link {
+        @media (min-width: 40em) {
+          @supports (display: grid) { &::before { content: "home"; } }
+        }
+      }
+      .btn::before {
+        content: none;
+        content: n\\6f ne;
+        @container (width > 20em) { content: "search"; }
+        @layer overrides { content: normal; }
+        content: "";
+        content: var(--icon);
+        content: "bad_icon";
+      }
+      .other { @media print { .btn::before { content: "delete"; } } }
+    `,
+    entries: [{ glob: '**/*.css', matcher: () => true, rule }],
+    defaultVariant: 'outlined',
+  })
+  assert.deepEqual(hits.map((hit) => [hit.value, hit.nonStatic]), [
+    ['home', false],
+    ['search', false],
+    ['', false],
+    ['', true],
+    ['bad_icon', false],
+  ])
+})
+
 test('call matching: direct, alias, namespace, re-export, fallback', async () => {
   const files = {
     '/w/wrapper.js': `export { icon as makeIcon } from 'material-symbols-baseline'`,

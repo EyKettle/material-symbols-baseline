@@ -80,9 +80,11 @@ function parseContentValue(value) {
     nodes.push(node)
   }
   const significant = nodes.filter((node) => node.type !== 'space' && node.type !== 'comment')
-  if (significant.length === 1 && significant[0].type === 'word') {
-    const word = significant[0].value.toLowerCase()
-    if (word === 'none' || word === 'normal') return { text: '', nonStatic: false }
+  if (significant[0]?.type === 'word') {
+    // A space terminating a hex escape can split one CSS keyword into multiple tokens.
+    const raw = significant.length === 1 ? significant[0].value : valueParser.stringify(nodes).trim()
+    const word = cssUnescape(raw).toLowerCase()
+    if (word === 'none' || word === 'normal') return { text: '', nonStatic: false, emptyKeyword: true }
   }
   let text = ''
   let nonStatic = false
@@ -98,10 +100,20 @@ function parseContentValue(value) {
   return { text, nonStatic }
 }
 
+const GROUPING_AT_RULES = new Set(['media', 'supports', 'container', 'layer', 'starting-style'])
+
+function parentStyleRule(node) {
+  let parent = node.parent
+  while (parent?.type === 'atrule' && GROUPING_AT_RULES.has(parent.name.toLowerCase())) {
+    parent = parent.parent
+  }
+  return parent?.type === 'rule' ? parent : null
+}
+
 function resolveNestedSelectors(rule) {
   const own = canonSelector(rule.selector)
-  const parent = rule.parent
-  if (!parent || parent.type !== 'rule') return own
+  const parent = parentStyleRule(rule)
+  if (!parent) return own
   const parents = resolveNestedSelectors(parent)
   const out = []
   for (const child of own) {
@@ -151,20 +163,22 @@ export function matchCssRules(root, rules, defaultVariant) {
   root.walkDecls((decl) => {
     const key = decl.prop.toLowerCase()
     if (!byProperty.has(key)) return
-    if (!decl.parent || decl.parent.type !== 'rule') return
-    const ruleSelectors = resolveNestedSelectors(decl.parent)
+    const parent = parentStyleRule(decl)
+    if (!parent) return
+    const ruleSelectors = resolveNestedSelectors(parent)
     let matchedRules = []
     for (const rule of byProperty.get(key)) {
       const anchor = anchorCache.get(rule.anchor.selector)
       if (selectorsMatch(ruleSelectors, anchor)) matchedRules.push(rule)
     }
     if (matchedRules.length === 0) return
-    const { text, nonStatic } = parseContentValue(decl.value)
+    const { text, nonStatic, emptyKeyword = false } = parseContentValue(decl.value)
     for (const matchedRule of matchedRules) {
       const variantResult = variantOfRule(matchedRule, { defaultVariant })
       hits.push({
         rule: matchedRule,
         value: text,
+        emptyContent: key === 'content' && emptyKeyword,
         nonStatic,
         variant: variantResult.variant,
         variantWarn: variantResult.warn,

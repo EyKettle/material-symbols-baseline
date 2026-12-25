@@ -78,8 +78,9 @@ export async function scanFile({ file, code, entries, root, defaultVariant, reso
       onParseError?.(file, error)
       return []
     }
-    hits.push(...matchCssRules(rootNode, cssRules, defaultVariant))
-    return hits.map((hit) => ({ ...hit, file: toPosixPath(file) }))
+    return matchCssRules(rootNode, cssRules, defaultVariant)
+      .filter((hit) => !hit.emptyContent)
+      .map((hit) => ({ ...hit, file: toPosixPath(file) }))
   }
 
   if (!JS_EXTENSIONS.test(file)) return []

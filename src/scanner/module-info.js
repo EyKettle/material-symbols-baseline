@@ -21,7 +21,14 @@ function isFunctionScope(node) {
 }
 
 function isScopeNode(node) {
-  return isFunctionScope(node) || node.type === 'BlockStatement' || node.type === 'CatchClause'
+  return (
+    isFunctionScope(node) ||
+    node.type === 'BlockStatement' ||
+    node.type === 'CatchClause' ||
+    node.type === 'ForStatement' ||
+    node.type === 'ForInStatement' ||
+    node.type === 'ForOfStatement'
+  )
 }
 
 /**

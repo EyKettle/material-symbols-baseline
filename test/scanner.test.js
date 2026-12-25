@@ -213,26 +213,41 @@ test('call matching ignores same-named export defined outside the target package
   assert.deepEqual(hits.map((hit) => [hit.value, hit.resolution?.state ?? 'hit']), [['search', 'hit']])
 })
 
-test('call matching follows export * as namespace re-exports', async () => {
+test('call matching follows namespace bindings through local and star re-exports', async () => {
   const files = {
     '/w/wrap.js': `export * as msb from 'material-symbols-baseline'`,
+    '/w/local.js': `import * as icons from 'material-symbols-baseline'; export { icons }`,
+    '/w/barrel.js': `export * from './wrap.js'`,
   }
   setModuleInfoResolver(async (file) => {
     if (files[file]) return analyzeModule(parseModule(files[file], file))
     return null
   })
   const resolver = async (specifier) => {
-    if (specifier === './wrap.js') return '/w/wrap.js'
+    if (specifier.startsWith('./')) return `/w/${specifier.slice(2)}`
     return null
   }
-  const code = `import { msb } from './wrap.js'\nmsb.icon('home')`
+  const code = `
+    import { msb } from './wrap.js'
+    import { icons } from './local.js'
+    import { msb as fromBarrel } from './barrel.js'
+    msb.icon('home')
+    icons.icon('search')
+    fromBarrel.icon('menu')
+    icons('delete')
+    fromBarrel.other('settings')
+  `
   const ast = parseModule(code, '/w/main.js')
   const info = analyzeModule(ast)
   const { s } = createScanBuilder()
   const rule = s.call('material-symbols-baseline', 'icon').arg(0)
   const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
   setModuleInfoResolver(null)
-  assert.deepEqual(hits.map((hit) => [hit.value, hit.resolution?.state ?? 'hit']), [['home', 'hit']])
+  assert.deepEqual(hits.map((hit) => [hit.value, hit.resolution?.state ?? 'hit']), [
+    ['home', 'hit'],
+    ['search', 'hit'],
+    ['menu', 'hit'],
+  ])
 })
 
 test('builder rejects an invalid CSS anchor selector at configuration time', () => {
@@ -679,6 +694,33 @@ test('type-only imports and exports are ignored and local declarations shadow im
     assert.deepEqual(hits.map((hit) => hit.value), expected, file)
   }
   setModuleInfoResolver(null)
+})
+
+test('loop bindings shadow imported calls and JSX props only inside the loop', async () => {
+  const file = '/w/loops.jsx'
+  const ast = parseModule(`
+    import { icon } from 'material-symbols-baseline'
+    const props = { id: 'menu' }
+    function render(items) {
+      icon('home')
+      for (const icon of items) icon('delete')
+      for (let icon in items) console.log(icon)
+      for (let icon = 0; icon < items.length; icon++) console.log(icon)
+      for (const props of items) renderItem(<Icon {...props} />)
+      icon('search')
+      return <Icon {...props} />
+    }
+    function withVar(items) {
+      for (var icon of items) console.log(icon)
+      icon('settings')
+    }
+  `, file)
+  const { s } = createScanBuilder()
+  const context = { file, info: analyzeModule(ast) }
+  const calls = await matchCallRules(ast, [s.call('material-symbols-baseline', 'icon').arg(0)], 'outlined', context)
+  assert.deepEqual(calls.map((hit) => hit.value), ['home', 'search'])
+  const jsx = await matchJsxRules(ast, [s.jsx('Icon').attr('id')], 'outlined', context)
+  assert.deepEqual(jsx.map((hit) => hit.value), ['menu'])
 })
 
 test('CJS target modules resolve as a hit without ESM export syntax', async () => {

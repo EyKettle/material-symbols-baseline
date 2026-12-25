@@ -330,7 +330,7 @@ async function traceExportInner(resolver, file, exportName, visited, target, inT
           }
           return traceExport(resolver, resolved.file, binding.property, visited, target, atTarget)
         }
-        if (binding?.kind === 'namespace') return { state: 'no' }
+        if (binding?.kind === 'namespace') return { state: 'namespace', source: binding.source, file }
         return atTarget ? { state: 'hit' } : { state: 'no' }
       }
     }
@@ -349,7 +349,7 @@ async function traceExportInner(resolver, file, exportName, visited, target, inT
         continue
       }
       const result = await traceExport(resolver, resolved.file, exportName, visited, target, atTarget)
-      if (result.state === 'hit') return result
+      if (result.state === 'hit' || result.state === 'namespace') return result
       if (result.state === 'unresolved') sawUnresolved = true
     }
     return sawUnresolved ? { state: 'unresolved' } : { state: 'no' }

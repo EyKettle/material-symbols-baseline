@@ -326,7 +326,7 @@ test('dev server serves metrics-transformed TTF quickly and rewrites CSS format'
       assert.equal(head.status, 200)
       assert.equal(head.headers.get('content-length'), String(firstBytes.length))
       assert.equal((await head.arrayBuffer()).byteLength, 0)
-      const cssUrl = `${base}/@fs${repoRoot.replaceAll('\\', '/')}/assets/outlined.css`
+      const cssUrl = new URL(path.posix.join('/@fs', repoRoot.replaceAll('\\', '/'), 'assets/outlined.css'), base)
       const cssResponse = await fetch(cssUrl)
       assert.equal(cssResponse.status, 200)
       const cssModule = await cssResponse.text()

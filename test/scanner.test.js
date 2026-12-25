@@ -498,7 +498,7 @@ test('resolveGlobFiles excludes node_modules and outDir unless the glob names th
     await writeFile(path.join(dir, 'dist', 'c.tsx'), '')
     await writeFile(path.join(dir, 'custom', 'out', 'd.tsx'), '')
     const all = await resolveGlobFiles([{ glob: '**/*.tsx' }], dir, { outDir: 'custom/out' })
-    const relative = all.map((file) => path.relative(dir, file)).sort()
+    const relative = all.map((file) => relativePath(dir, file)).sort()
     assert.deepEqual(relative, ['dist/c.tsx', 'src/a.tsx'])
     const explicit = await resolveGlobFiles(
       [{ glob: 'node_modules/pkg/*.tsx' }, { glob: 'custom/out/*.tsx' }],
@@ -506,7 +506,7 @@ test('resolveGlobFiles excludes node_modules and outDir unless the glob names th
       { outDir: 'custom/out' },
     )
     assert.deepEqual(
-      explicit.map((file) => path.relative(dir, file)).sort(),
+      explicit.map((file) => relativePath(dir, file)).sort(),
       ['custom/out/d.tsx', 'node_modules/pkg/b.tsx'],
     )
   } finally {
@@ -934,10 +934,10 @@ test('node_modules pruning respects scoped packages and follows wrapper re-expor
     const unrelatedFile = path.join(unrelatedDir, 'index.js')
     const deepFile = path.join(unrelatedDir, 'deep.js')
     const files = {
-      [targetFile]: `export function icon(name) { return name }`,
-      [wrapperFile]: `export { icon } from '@myorg/target-pkg'`,
-      [unrelatedFile]: `export * from './deep.js'`,
-      [deepFile]: `export const x = 1`,
+      [toPosixPath(targetFile)]: `export function icon(name) { return name }`,
+      [toPosixPath(wrapperFile)]: `export { icon } from '@myorg/target-pkg'`,
+      [toPosixPath(unrelatedFile)]: `export * from './deep.js'`,
+      [toPosixPath(deepFile)]: `export const x = 1`,
     }
     const loaded = []
     setModuleInfoResolver(async (file) => {

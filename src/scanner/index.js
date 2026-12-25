@@ -18,10 +18,10 @@ function relativeTo(root, file) {
   return relativePath(root, file)
 }
 
-export function compileMatchers(entries) {
+export function compileMatchers(entries, root, { outDir } = {}) {
   return entries.map((entry) => {
-    const match = picomatch(entry.glob, { dot: false })
-    return { ...entry, matcher: (relative) => match(relative) }
+    const ignore = globIgnores(entry.glob, root, outDir)
+    return { ...entry, matcher: picomatch(entry.glob, { dot: false, ignore }) }
   })
 }
 
@@ -35,22 +35,26 @@ function globTargets(globPattern, target) {
   return globPattern.split(/[\\/]+/).includes(normalized)
 }
 
+function globIgnores(pattern, root, outDir) {
+  const ignore = []
+  if (!globTargets(pattern, 'node_modules')) {
+    ignore.push('**/node_modules/**', 'node_modules/**')
+  }
+  const outDirRelative = outDir ? relativePath(root, path.resolve(root, outDir)) : null
+  if (outDirRelative && !outDirRelative.startsWith('..') && !globTargets(pattern, outDirRelative)) {
+    ignore.push(`${outDirRelative}/**`)
+  }
+  return ignore
+}
+
 export async function resolveGlobFiles(entries, root, { outDir } = {}) {
   const files = new Set()
-  const outDirRelative = outDir ? relativePath(root, path.resolve(root, outDir)) : null
   for (const entry of entries) {
-    const ignore = []
-    if (!globTargets(entry.glob, 'node_modules')) {
-      ignore.push('**/node_modules/**', 'node_modules/**')
-    }
-    if (outDirRelative && !outDirRelative.startsWith('..') && !globTargets(entry.glob, outDirRelative)) {
-      ignore.push(`${outDirRelative}/**`)
-    }
     const matched = await glob([entry.glob], {
       cwd: root,
       absolute: true,
       dot: false,
-      ignore,
+      ignore: globIgnores(entry.glob, root, outDir),
     })
     for (const file of matched) files.add(toPosixPath(path.resolve(file)))
   }

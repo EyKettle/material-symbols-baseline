@@ -7,7 +7,7 @@ import { parseCss, matchCssRules } from '../src/scanner/css.js'
 import { analyzeModule } from '../src/scanner/module-info.js'
 import { matchCallRules } from '../src/scanner/call.js'
 import { setModuleInfoResolver } from '../src/scanner/resolution.js'
-import { resolveGlobFiles, scanFile } from '../src/scanner/index.js'
+import { compileMatchers, resolveGlobFiles, scanFile } from '../src/scanner/index.js'
 import { parseRequestId, probeKeyFor, stripQuery } from '../src/scanner/request-id.js'
 import { createDiagnostics } from '../src/diagnostics.js'
 import { isWithinDir, relativePath, sameFile, toPosixPath } from '../src/paths.js'
@@ -562,6 +562,26 @@ test('resolveGlobFiles excludes node_modules and outDir unless the glob names th
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('per-file scans apply exclusions separately to broad and explicit globs', async () => {
+  const root = '/w'
+  const { s } = createScanBuilder()
+  const entries = compileMatchers([
+    ...s.files('**/*.jsx', s.jsx('Icon').attr('id')),
+    ...s.files('build/ui/*.jsx', s.jsx('Icon').attr('name')),
+  ], root, { outDir: 'build/ui' })
+  const names = async (file) => {
+    const hits = await scanFile({
+      file, root, entries, defaultVariant: 'outlined',
+      code: '<Icon id="home" name="search" />',
+    })
+    return hits.map((hit) => hit.value)
+  }
+  assert.deepEqual(await names('/w/src/a.jsx'), ['home'])
+  assert.deepEqual(await names('/w/src/node_modules/pkg/b.jsx'), [])
+  assert.deepEqual(await names('/w/build/ui/c.jsx'), ['search'])
+  assert.deepEqual(await names('/w/build/ui/deep/d.jsx'), [])
 })
 
 test('scanFile shares one parsed module across JSX and call rules', async () => {

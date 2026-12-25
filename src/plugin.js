@@ -592,7 +592,7 @@ export default function fontReducer(userOptions) {
       if (options.scan) {
         const builder = createScanBuilder()
         const result = options.scan(builder.s)
-        entries = compileMatchers(normalizeScanResult(result, builder))
+        entries = compileMatchers(normalizeScanResult(result, builder), scanRoot, { outDir: resolveScanOutDir() })
         scanEnabled = true
       }
     },

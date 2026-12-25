@@ -7,6 +7,8 @@ Automated patch releases that only refresh upstream Google Fonts assets are omit
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-25
+
 ### Changed
 
 - Split the calibrator workbench frontend into native ES modules and reuse candidate-independent reference font rasterization across benchmark candidates; `--em-px` is now bounded to `16`–`1024`.
@@ -59,7 +61,8 @@ Automated patch releases that only refresh upstream Google Fonts assets are omit
 - Vite build-time font-subsetting plugin (`fontReducer`) for client environments (Vite 6, 7, and 8 on Node `>=22.12.0`), subsetting in-use variants by glyph ID with HarfBuzz (`rlig`/`rclt`, `NO_LAYOUT_CLOSURE`, and `FeatureVariations` preserved for `FILL`) and serving full corrected fonts in dev mode.
 - Built-in transform probe for calls resolving to `material-symbols-baseline`'s `icon` export, custom `scan` rules (`s.jsx`, `s.css`, `s.call`) with static JSX spread resolution up to imported `const` objects, structured Vite logger diagnostics, and automated daily upstream font sync.
 
-[Unreleased]: https://github.com/EyKettle/material-symbols-baseline/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/EyKettle/material-symbols-baseline/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/EyKettle/material-symbols-baseline/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/EyKettle/material-symbols-baseline/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/EyKettle/material-symbols-baseline/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/EyKettle/material-symbols-baseline/releases/tag/v0.1.0

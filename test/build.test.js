@@ -1675,3 +1675,88 @@ test('initial dev scan skips files removed by the watcher and continues with the
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('config.build.outDir is resolved from config.root when scan root is a subdirectory', async () => {
+  const firstDir = await makeProject()
+  try {
+    await writeFile(
+      path.join(firstDir, 'src', 'main.jsx'),
+      `import 'material-symbols-baseline/outlined.css'\nexport const App = () => <div />\n`,
+    )
+    await mkdir(path.join(firstDir, 'src', 'dist'), { recursive: true })
+    await writeFile(
+      path.join(firstDir, 'src', 'dist', 'widget.jsx'),
+      `import { icon } from 'material-symbols-baseline'\nexport const w = icon('home')\n`,
+    )
+    const infos = []
+    const logger = {
+      warn: () => {},
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: () => {},
+    }
+    await build({
+      root: firstDir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins: [
+        fontReducer({
+          root: 'src',
+          logLevel: 'info',
+          variants: ['outlined'],
+          scan: (s) => s.files('**/*.jsx', s.call('material-symbols-baseline', 'icon').arg(0)),
+        }),
+      ],
+    })
+    assert.ok(
+      infos.some((line) => line.includes('variant "outlined": 1 icon(s), 0 fallback count(s)')),
+      infos.join('\n'),
+    )
+  } finally {
+    await rm(firstDir, { recursive: true, force: true })
+  }
+
+  const secondDir = await makeProject()
+  try {
+    await writeFile(
+      path.join(secondDir, 'src', 'main.jsx'),
+      `import 'material-symbols-baseline/outlined.css'\nexport const App = () => <div />\n`,
+    )
+    await mkdir(path.join(secondDir, 'src', 'build'), { recursive: true })
+    await writeFile(
+      path.join(secondDir, 'src', 'build', 'ignored.jsx'),
+      `import { icon } from 'material-symbols-baseline'\nexport const ignored = icon('delete')\n`,
+    )
+    await writeFile(
+      path.join(secondDir, 'src', 'other.jsx'),
+      `import { icon } from 'material-symbols-baseline'\nexport const other = icon('menu')\n`,
+    )
+    const infos = []
+    const logger = {
+      warn: () => {},
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: () => {},
+    }
+    await build({
+      root: secondDir,
+      logLevel: 'silent',
+      customLogger: logger,
+      build: { outDir: 'src/build', emptyOutDir: false },
+      plugins: [
+        fontReducer({
+          root: 'src',
+          logLevel: 'info',
+          variants: ['outlined'],
+          scan: (s) => s.files('**/*.jsx', s.call('material-symbols-baseline', 'icon').arg(0)),
+        }),
+      ],
+    })
+    assert.ok(
+      infos.some((line) => line.includes('variant "outlined": 1 icon(s), 0 fallback count(s)')),
+      infos.join('\n'),
+    )
+  } finally {
+    await rm(secondDir, { recursive: true, force: true })
+  }
+})

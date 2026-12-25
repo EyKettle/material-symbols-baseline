@@ -8,7 +8,12 @@ import { build, createServer } from 'vite'
 import fontReducer from '../src/index.js'
 import { normalizeOptions } from '../src/options.js'
 import { applyMetricsToTtf, normalizeMetricsOption } from '../src/metrics.js'
-import { subsetFont, transformFontMetricsToTtf } from '../src/subset.js'
+import {
+  clearFontDecodeCache,
+  fontDecodeCacheSize,
+  subsetFont,
+  transformFontMetricsToTtf,
+} from '../src/subset.js'
 import { findGlyphByBounds, parseFont, toTtf } from './font-helpers.js'
 
 const repoRoot = realpathSync.native(path.resolve(import.meta.dirname, '..'))
@@ -165,6 +170,30 @@ test('metrics presets and custom values transform subset bounds, UPM and metrics
   assertMetrics(customFont, EXPECTED.custom)
 })
 
+test('subsetFont reuses decoded source bytes and frees WASM buffers across repeated and concurrent calls', { timeout: 30000 }, async () => {
+  const raw = await readFile(path.join(repoRoot, 'assets', 'material-symbols-outlined.woff2'))
+  const iconData = JSON.parse(
+    await readFile(path.join(repoRoot, 'assets', 'icon-data-outlined.json'), 'utf8'),
+  )
+  clearFontDecodeCache()
+  assert.equal(fontDecodeCacheSize(), 0)
+  for (let index = 0; index < 40; index += 1) {
+    const bytes = await subsetFont(raw, iconData, ['info'])
+    assert.ok(bytes.length > 0)
+  }
+  assert.equal(fontDecodeCacheSize(), 1)
+  const names = Object.keys(iconData).slice(0, 80)
+  const concurrent = await Promise.all([
+    subsetFont(raw, iconData, names),
+    subsetFont(raw, iconData, names),
+    subsetFont(raw, iconData, names),
+  ])
+  assert.ok(concurrent.every((bytes) => bytes.equals(concurrent[0])))
+  assert.equal(fontDecodeCacheSize(), 1)
+  clearFontDecodeCache()
+  assert.equal(fontDecodeCacheSize(), 0)
+})
+
 test('metrics identity is an exact shortcut and preserves static bytes', async () => {
   const raw = await readFile(path.join(repoRoot, 'assets', 'material-symbols-outlined.woff2'))
   const ttf = await toTtf(raw)
@@ -282,6 +311,21 @@ test('dev server serves metrics-transformed TTF quickly and rewrites CSS format'
       assert.equal(second.status, 200)
       const secondBytes = Buffer.from(await second.arrayBuffer())
       assert.deepEqual(secondBytes, firstBytes)
+      const etag = first.headers.get('etag')
+      assert.ok(etag && etag.startsWith('"'))
+      assert.equal(second.headers.get('etag'), etag)
+      assert.equal(first.headers.get('cache-control'), 'no-cache')
+      assert.equal(first.headers.get('content-length'), String(firstBytes.length))
+      const notModified = await fetch(url, { headers: { 'If-None-Match': etag } })
+      assert.equal(notModified.status, 304)
+      assert.equal(notModified.headers.get('etag'), etag)
+      assert.equal((await notModified.arrayBuffer()).byteLength, 0)
+      const weakMatch = await fetch(url, { headers: { 'If-None-Match': `W/${etag}` } })
+      assert.equal(weakMatch.status, 304)
+      const head = await fetch(url, { method: 'HEAD' })
+      assert.equal(head.status, 200)
+      assert.equal(head.headers.get('content-length'), String(firstBytes.length))
+      assert.equal((await head.arrayBuffer()).byteLength, 0)
       const cssUrl = `${base}/@fs${repoRoot.replaceAll('\\', '/')}/assets/outlined.css`
       const cssResponse = await fetch(cssUrl)
       assert.equal(cssResponse.status, 200)

@@ -27,6 +27,18 @@ export function clearRealPathCache() {
   realPathCache.clear()
 }
 
+export function invalidateRealPathCache(filePath) {
+  const key = toPosixPath(path.resolve(filePath))
+  const known = realPathCache.get(key)
+  const targets = new Set([key])
+  if (known) targets.add(known)
+  for (const [cachedKey, cachedValue] of [...realPathCache]) {
+    if (targets.has(cachedKey) || targets.has(cachedValue)) {
+      realPathCache.delete(cachedKey)
+    }
+  }
+}
+
 export function sameFile(a, b) {
   if (!a || !b) return false
   if (path.relative(path.resolve(a), path.resolve(b)) === '') return true

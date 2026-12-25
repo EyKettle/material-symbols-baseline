@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +24,7 @@ import {
 } from './scanner/index.js'
 import { parseCss } from './scanner/css.js'
 import { parseRequestId, probeKeyFor, stripQuery } from './scanner/request-id.js'
-import { clearRealPathCache, isWithinDir, relativePath, sameFile, toPosixPath } from './paths.js'
+import { clearRealPathCache, invalidateRealPathCache, isWithinDir, relativePath, sameFile, toPosixPath } from './paths.js'
 import {
   clearModuleInfoCache,
   invalidateModuleInfo,
@@ -41,6 +42,13 @@ const VITE_ASSET_RE = /^__VITE_ASSET__([\w$-]+?)(?:_[a-f\d]{24})?__(?:\$_.*?__)?
 const VARIANT_BY_FAMILY = new Map(
   VARIANTS.map((variant) => [`material symbols baseline ${variant}`, variant]),
 )
+
+function etagMatches(header, etag) {
+  return header
+    .split(',')
+    .map((part) => part.trim())
+    .some((candidate) => candidate === '*' || candidate === etag || candidate === `W/${etag}`)
+}
 
 function isExternalId(id) {
   if (!id || id.startsWith('\0')) return true
@@ -94,6 +102,7 @@ function fontFamilyName(value) {
 }
 
 function rewriteFontFaces(code, { config, metricsIdentity }) {
+  if (!/@font-face/i.test(code) || !/material\s+symbols\s+baseline/i.test(code)) return null
   let root
   try {
     root = parseCss(code)
@@ -162,6 +171,7 @@ export default function fontReducer(userOptions) {
   let devTimer = null
   let devServer = null
   let devClosed = false
+  let devFontCache = new Map()
   const configHitsByFile = new Map()
   const probeHitsByFile = new Map()
   const buildModuleVariants = new Map()
@@ -180,6 +190,7 @@ export default function fontReducer(userOptions) {
     }
     devServer = null
     devClosed = false
+    devFontCache = new Map()
     configHitsByFile.clear()
     probeHitsByFile.clear()
     buildModuleVariants.clear()
@@ -380,21 +391,55 @@ export default function fontReducer(userOptions) {
     }
   }
 
+  const depsIndexCache = new WeakMap()
+
+  function buildDepsIndex(metadata) {
+    const optimized = metadata.optimized ?? {}
+    const discovered = metadata.discovered ?? {}
+    const index = new Map()
+    for (const dep of [...Object.values(optimized), ...Object.values(discovered)]) {
+      if (dep?.src && dep.file) index.set(toPosixPath(dep.file), dep.src)
+    }
+    return {
+      optimized,
+      discovered,
+      optimizedCount: Object.keys(optimized).length,
+      discoveredCount: Object.keys(discovered).length,
+      index,
+    }
+  }
+
+  function depSourceFor(metadata, cleanPath) {
+    let entry = depsIndexCache.get(metadata)
+    if (!entry) {
+      entry = buildDepsIndex(metadata)
+      depsIndexCache.set(metadata, entry)
+    }
+    const hit = entry.index.get(cleanPath)
+    if (hit) return hit
+    const optimized = metadata.optimized ?? {}
+    const discovered = metadata.discovered ?? {}
+    if (
+      entry.optimized !== optimized ||
+      entry.discovered !== discovered ||
+      entry.optimizedCount !== Object.keys(optimized).length ||
+      entry.discoveredCount !== Object.keys(discovered).length
+    ) {
+      entry = buildDepsIndex(metadata)
+      depsIndexCache.set(metadata, entry)
+      return entry.index.get(cleanPath) ?? null
+    }
+    return null
+  }
+
   function resolveWithServer(server, specifier, importer) {
     return server.environments.client.pluginContainer.resolveId(specifier, importer).then((resolved) => {
       if (!resolved?.id) return resolved
       const metadata = server.environments.client.depsOptimizer?.metadata
       if (!metadata) return resolved
       const cleanPath = toPosixPath(stripQuery(resolved.id))
-      const deps = [
-        ...Object.values(metadata.optimized ?? {}),
-        ...Object.values(metadata.discovered ?? {}),
-      ]
-      for (const dep of deps) {
-        if (dep?.src && dep.file && toPosixPath(dep.file) === cleanPath) {
-          return { ...resolved, id: dep.src }
-        }
-      }
+      const source = depSourceFor(metadata, cleanPath)
+      if (source) return { ...resolved, id: source }
       return resolved
     })
   }
@@ -515,8 +560,14 @@ export default function fontReducer(userOptions) {
     }
     devClosed = true
     devServer = null
+    devFontCache = new Map()
     clearModuleInfoCache()
     clearRealPathCache()
+  }
+
+  function resolveScanOutDir() {
+    const root = config?.root ?? process.cwd()
+    return path.resolve(root, config?.build?.outDir ?? 'dist')
   }
 
   const prePlugin = {
@@ -560,7 +611,7 @@ export default function fontReducer(userOptions) {
       fileGenerations.clear()
       probeGenerations.clear()
       if (!scanEnabled) return
-      const files = await resolveGlobFiles(entries, scanRoot)
+      const files = await resolveGlobFiles(entries, scanRoot, { outDir: resolveScanOutDir() })
       const resolver = (specifier, importer) => this.resolve(specifier, importer)
       for (const file of files) {
         await scanAndRecord(file, resolver, false)
@@ -603,7 +654,6 @@ export default function fontReducer(userOptions) {
     configureServer(server) {
       devServer = server
       devClosed = false
-      const devFontCache = new Map()
       server.middlewares.use((req, res, next) => {
         const match = DEV_ROUTE.exec(req.url ?? '')
         if (!match) return next()
@@ -613,18 +663,33 @@ export default function fontReducer(userOptions) {
         if (extension !== expectedExtension) return next()
         let pending = devFontCache.get(variant)
         if (!pending) {
-          pending = readFile(fontPath(variant)).then((bytes) =>
-            metricsIdentity ? bytes : transformFontMetricsToTtf(bytes, options.metrics),
-          )
+          pending = (async () => {
+            const raw = await readFile(fontPath(variant))
+            const bytes = metricsIdentity ? raw : await transformFontMetricsToTtf(raw, options.metrics)
+            const etag = `"${createHash('sha256').update(bytes).digest('base64url')}"`
+            return { bytes, etag }
+          })()
           devFontCache.set(variant, pending)
           pending.catch(() => devFontCache.delete(variant))
         }
         pending
-          .then((bytes) => {
+          .then(({ bytes, etag }) => {
+            const ifNoneMatch = req.headers['if-none-match']
+            if (ifNoneMatch && etagMatches(String(ifNoneMatch), etag)) {
+              res.statusCode = 304
+              res.setHeader('ETag', etag)
+              res.setHeader('Cache-Control', 'no-cache')
+              res.setHeader('X-Content-Type-Options', 'nosniff')
+              res.end()
+              return
+            }
             res.statusCode = 200
             res.setHeader('Content-Type', metricsIdentity ? 'font/woff2' : 'font/ttf')
+            res.setHeader('Content-Length', String(bytes.length))
+            res.setHeader('ETag', etag)
             res.setHeader('Cache-Control', 'no-cache')
-            res.end(bytes)
+            res.setHeader('X-Content-Type-Options', 'nosniff')
+            res.end(req.method === 'HEAD' ? undefined : bytes)
           })
           .catch(next)
       })
@@ -632,7 +697,7 @@ export default function fontReducer(userOptions) {
       const resolver = (specifier, importer) => resolveWithServer(server, specifier, importer)
 
       if (scanEnabled) {
-        resolveGlobFiles(entries, scanRoot)
+        resolveGlobFiles(entries, scanRoot, { outDir: resolveScanOutDir() })
           .then(async (files) => {
             for (const file of files) {
               if (devClosed) return
@@ -648,8 +713,8 @@ export default function fontReducer(userOptions) {
       }
 
       const handle = async (file, removed) => {
-        clearRealPathCache()
         const resolved = toPosixPath(path.resolve(file))
+        invalidateRealPathCache(resolved)
         invalidateModuleInfo(resolved)
         bumpGeneration(scanGenerations, resolved)
         bumpGeneration(fileGenerations, resolved)

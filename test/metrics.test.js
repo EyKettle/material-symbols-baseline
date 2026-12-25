@@ -285,7 +285,7 @@ test('dev server serves metrics-transformed TTF quickly and rewrites CSS format'
       root: dir,
       configFile: false,
       logLevel: 'silent',
-      server: { port: 0, middlewareMode: false, fs: { allow: [dir, repoRoot] } },
+      server: { host: '127.0.0.1', port: 0, middlewareMode: false, fs: { allow: [dir, repoRoot] } },
       plugins: [fontReducer({ root: 'src', logLevel: 'warn', metrics: 'latin' })],
     })
     try {
@@ -295,7 +295,7 @@ test('dev server serves metrics-transformed TTF quickly and rewrites CSS format'
       )
       await server.listen()
       const address = server.httpServer.address()
-      const base = `http://localhost:${address.port}`
+      const base = `http://${address.address}:${address.port}`
       const url = `${base}/@msb-font/material-symbols-outlined.ttf`
       const started = Date.now()
       const first = await fetch(url)

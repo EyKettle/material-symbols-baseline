@@ -225,7 +225,7 @@ test('dev server serves the full font and rewrites the CSS entry', async () => {
     root: dir,
     configFile: false,
     logLevel: 'silent',
-    server: { port: 0, middlewareMode: false },
+    server: { host: '127.0.0.1', port: 0, middlewareMode: false },
     plugins: [fontReducer({ root: 'src', logLevel: 'warn' })],
   })
   try {
@@ -237,7 +237,7 @@ export const a = 1
     )
     await server.listen()
     const address = server.httpServer.address()
-    const base = `http://localhost:${address.port}`
+    const base = `http://${address.address}:${address.port}`
     const mainResponse = await fetch(`${base}/src/main.jsx`)
     assert.equal(mainResponse.status, 200)
     const cssUrl = new URL(`${repoRootFsUrl}/assets/outlined.css`, base)
@@ -691,7 +691,7 @@ test('dev cold start maps the optimized dep back to its source entry without fal
     root: dir,
     configFile: false,
     logLevel: 'silent',
-    server: { port: 0, middlewareMode: false },
+    server: { host: '127.0.0.1', port: 0, middlewareMode: false },
     plugins: [fontReducer({ root: 'src', logLevel: 'warn' })],
   })
   try {
@@ -718,7 +718,7 @@ globalThis.x = icon('home')
     server.config.logger = logger
     await server.listen()
     const address = server.httpServer.address()
-    const base = `http://localhost:${address.port}`
+    const base = `http://${address.address}:${address.port}`
     const response = await fetch(`${base}/src/main.jsx`)
     assert.equal(response.status, 200)
     await response.text()
@@ -1194,7 +1194,7 @@ export const b = icon('home')
     configFile: false,
     logLevel: 'silent',
     customLogger: logger,
-    server: { port: 0 },
+    server: { host: '127.0.0.1', port: 0 },
     plugins: [
       fontReducer({
         root: 'src',
@@ -1211,7 +1211,7 @@ export const b = icon('home')
     await new Promise((resolve) => setTimeout(resolve, 400))
     assert.equal(warnings.filter((line) => line.includes('"bad_jsx"')).length, 1)
     const address = server.httpServer.address()
-    const response = await fetch(`http://localhost:${address.port}/src/main.jsx`)
+    const response = await fetch(`http://${address.address}:${address.port}/src/main.jsx`)
     assert.equal(response.status, 200)
     await response.text()
     await waitFor(() => warnings.some((line) => line.includes('"bad_one"')))
@@ -1262,7 +1262,7 @@ export function Lazy() { return <Icon id="settings" variant="sharp" /> }
     configFile: false,
     logLevel: 'silent',
     customLogger: logger,
-    server: { port: 0, preTransformRequests: false },
+    server: { host: '127.0.0.1', port: 0, preTransformRequests: false },
     plugins: [
       slowCss,
       fontReducer({
@@ -1275,7 +1275,7 @@ export function Lazy() { return <Icon id="settings" variant="sharp" /> }
   try {
     await server.listen()
     const address = server.httpServer.address()
-    const base = `http://localhost:${address.port}`
+    const base = `http://${address.address}:${address.port}`
     await fetch(`${base}/src/main.jsx`).then((r) => r.text())
     await new Promise((resolve) => setTimeout(resolve, 600))
     assert.equal(warnings.length, 0)

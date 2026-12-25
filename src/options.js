@@ -1,4 +1,3 @@
-import path from 'node:path'
 import { DEFAULT_VARIANT, VARIANTS } from './constants.js'
 import { normalizeMetricsOption } from './metrics.js'
 

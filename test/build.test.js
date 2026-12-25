@@ -313,6 +313,55 @@ export const a = icon('home')
       info: (m) => infos.push(String(m)),
       error: () => {},
     }
+    const missing = path.join(dir, 'src', 'missing-alias.js')
+    await build({
+      root: dir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins: [
+        {
+          name: 'missing-alias',
+          enforce: 'pre',
+          resolveId(id) {
+            if (id === 'some-alias') return missing
+            return null
+          },
+          load(id) {
+            if (id === missing) return 'export const icon = () => {}\n'
+            return null
+          },
+        },
+        fontReducer({
+          root: 'src',
+          logLevel: 'info',
+          scan: (s) => s.files('**/*.jsx', s.call('material-symbols-baseline', 'icon').arg(0)),
+        }),
+      ],
+    })
+    assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s), 1 fallback count(s)')))
+    assert.equal(warnings.filter((line) => line.includes('could not resolve call target')).length, 1)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('externalized imports are neither fallbacks nor warnings', async () => {
+  const dir = await makeProject()
+  try {
+    await writeFile(
+      path.join(dir, 'src', 'main.jsx'),
+      `import 'material-symbols-baseline/outlined.css'
+import { icon } from 'some-alias'
+export const a = icon('home')
+`,
+    )
+    const infos = []
+    const warnings = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+    }
     await build({
       root: dir,
       logLevel: 'silent',
@@ -326,8 +375,8 @@ export const a = icon('home')
         }),
       ],
     })
-    assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s), 1 fallback count(s)')))
-    assert.equal(warnings.filter((line) => line.includes('could not resolve call target')).length, 1)
+    assert.ok(infos.some((line) => line.includes('variant "outlined": 0 icon(s), 0 fallback count(s)')))
+    assert.equal(warnings.filter((line) => line.includes('could not resolve call target')).length, 0)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

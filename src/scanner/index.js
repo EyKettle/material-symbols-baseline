@@ -25,10 +25,33 @@ export function compileMatchers(entries) {
   })
 }
 
-export async function resolveGlobFiles(entries, root) {
+function globTargets(globPattern, target) {
+  if (!target) return false
+  const normalized = toPosixPath(target).replace(/^\.\//, '')
+  if (!normalized || normalized.startsWith('..')) return false
+  if (normalized.includes('/')) {
+    return globPattern === normalized || globPattern.startsWith(`${normalized}/`) || globPattern.includes(`/${normalized}/`)
+  }
+  return globPattern.split(/[\\/]+/).includes(normalized)
+}
+
+export async function resolveGlobFiles(entries, root, { outDir } = {}) {
   const files = new Set()
+  const outDirRelative = outDir ? relativePath(root, path.resolve(root, outDir)) : null
   for (const entry of entries) {
-    const matched = await glob([entry.glob], { cwd: root, absolute: true, dot: false })
+    const ignore = []
+    if (!globTargets(entry.glob, 'node_modules')) {
+      ignore.push('**/node_modules/**', 'node_modules/**')
+    }
+    if (outDirRelative && !outDirRelative.startsWith('..') && !globTargets(entry.glob, outDirRelative)) {
+      ignore.push(`${outDirRelative}/**`)
+    }
+    const matched = await glob([entry.glob], {
+      cwd: root,
+      absolute: true,
+      dot: false,
+      ignore,
+    })
     for (const file of matched) files.add(toPosixPath(path.resolve(file)))
   }
   return [...files]
@@ -71,18 +94,18 @@ export async function scanFile({ file, code, entries, root, defaultVariant, reso
     onParseError?.(file, error)
     return []
   }
+  const info = analyzeModule(ast)
   if (jsxRules.length > 0) {
     hits.push(
       ...(await matchJsxRules(ast, jsxRules, defaultVariant, {
         file,
-        info: analyzeModule(ast),
+        info,
         resolver,
         loadModuleInfo,
       })),
     )
   }
   if (callRules.length > 0) {
-    const info = analyzeModule(ast)
     hits.push(
       ...(await matchCallRules(ast, callRules, defaultVariant, {
         file,
@@ -103,6 +126,7 @@ const PROBE_RULE = {
 export async function probeFile({ file, ext, code, resolver, defaultVariant, onParseError }) {
   const effectiveExt = ext ?? path.extname(file).toLowerCase()
   if (!JS_EXTENSIONS.test(effectiveExt)) return []
+  if (!/\bimport\b/.test(code)) return []
   let ast
   try {
     ast = parseModule(code, file, effectiveExt)

@@ -42,7 +42,7 @@ function isScopeNode(node) {
  * stars: sources of export * from
  * hasEsmExports: whether the module uses ESM export syntax
  */
-export function analyzeModule(ast) {
+export function analyzeModule(ast, { includeScopeOf = true } = {}) {
   const imports = new Map()
   const exports = new Map()
   const stars = []
@@ -154,7 +154,7 @@ export function analyzeModule(ast) {
       return
     }
     if (typeof node.type !== 'string') return
-    scopeOf.set(node, scope)
+    if (includeScopeOf) scopeOf.set(node, scope)
     let childScope = scope
     if (isScopeNode(node) && !(node.type === 'BlockStatement' && node === ast.program)) {
       childScope = node
@@ -173,9 +173,11 @@ export function analyzeModule(ast) {
     }
     if (node.type === 'VariableDeclaration') {
       const target = node.kind === 'var' ? nearestFunctionScope(childScope) : childScope
-      collectAliases(node, scopeAliases.get(target) ?? scopeAliases.get(moduleScope))
-      collectStringConsts(node, scopeConsts.get(target) ?? scopeConsts.get(moduleScope))
-      collectObjectConsts(node, scopeObjects.get(target) ?? scopeObjects.get(moduleScope))
+      if (node.kind === 'const') {
+        collectAliases(node, scopeAliases.get(target) ?? scopeAliases.get(moduleScope))
+        collectStringConsts(node, scopeConsts.get(target) ?? scopeConsts.get(moduleScope))
+        collectObjectConsts(node, scopeObjects.get(target) ?? scopeObjects.get(moduleScope))
+      }
       for (const declarator of node.declarations) {
         declare(target, patternNames(declarator.id))
       }
@@ -215,7 +217,7 @@ export function analyzeModule(ast) {
     scopeDeclarations,
     defaultObject,
     scopeParent,
-    scopeOf,
+    scopeOf: includeScopeOf ? scopeOf : null,
   }
 }
 

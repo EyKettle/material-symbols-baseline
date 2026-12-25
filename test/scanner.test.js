@@ -7,6 +7,7 @@ import { parseCss, matchCssRules } from '../src/scanner/css.js'
 import { analyzeModule } from '../src/scanner/module-info.js'
 import { matchCallRules } from '../src/scanner/call.js'
 import { setModuleInfoResolver } from '../src/scanner/resolution.js'
+import { resolveGlobFiles, scanFile } from '../src/scanner/index.js'
 import { parseRequestId, probeKeyFor, stripQuery } from '../src/scanner/request-id.js'
 import { createDiagnostics } from '../src/diagnostics.js'
 import { isWithinDir, relativePath, sameFile, toPosixPath } from '../src/paths.js'
@@ -404,6 +405,135 @@ test('JSX attribute spread resolves inline objects, same-file consts and importe
   assert.deepEqual(hits.map((hit) => [hit.value, hit.variant]), [['search', 'outlined']])
 })
 
+test('call resolution resolves target modules only for bindings that can reference them', async () => {
+  const code = `
+    function icon() {}
+    icon('home')
+    import unrelated from 'other-pkg'
+    unrelated('search')
+  `
+  const ast = parseModule(code, '/w/local.js')
+  const calls = []
+  const resolver = async (specifier) => {
+    calls.push(specifier)
+    if (specifier === 'other-pkg') return '/repo/node_modules/other-pkg/index.js'
+    if (specifier === 'material-symbols-baseline') {
+      return '/repo/node_modules/material-symbols-baseline/index.js'
+    }
+    return null
+  }
+  const { s } = createScanBuilder()
+  const rule = s.call('material-symbols-baseline', 'icon').arg(0)
+  const hits = await matchCallRules(ast, [rule], 'outlined', {
+    file: '/w/local.js',
+    info: analyzeModule(ast),
+    resolver,
+  })
+  assert.deepEqual(hits, [])
+  assert.deepEqual(calls, ['other-pkg', 'material-symbols-baseline'])
+})
+
+test('external and virtual call targets are definite non-targets without fallback warnings', async () => {
+  const code = `
+    import { icon } from 'external-lib'
+    import { icon as virtualIcon } from 'virtual-mod'
+    icon('home')
+    virtualIcon('search')
+  `
+  const ast = parseModule(code, '/w/ext.js')
+  const resolver = async (specifier) => {
+    if (specifier === 'external-lib') return { id: 'external-lib', external: true }
+    if (specifier === 'virtual-mod') return '\0virtual-mod'
+    if (specifier === 'material-symbols-baseline') {
+      return '/repo/node_modules/material-symbols-baseline/index.js'
+    }
+    return null
+  }
+  const { s } = createScanBuilder()
+  const rule = s.call('material-symbols-baseline', 'icon').arg(0)
+  const hits = await matchCallRules(ast, [rule], 'outlined', {
+    file: '/w/ext.js',
+    info: analyzeModule(ast),
+    resolver,
+  })
+  assert.deepEqual(hits, [])
+})
+
+test('only const bindings fold into static props and unresolved nested spreads invalidate keys', async () => {
+  const code = `
+    let mutableProps = { id: 'home' }
+    var legacyProps = { id: 'home' }
+    const stableProps = { id: 'search' }
+    export const a = <Icon {...mutableProps} />
+    export const b = <Icon {...legacyProps} />
+    export const c = <Icon {...stableProps} />
+    export const d = <Icon id="home" {...{ ...getProps() }} />
+    export const e = <Icon id="home" {...{ id: 'menu', ...getProps() }} />
+  `
+  const ast = parseModule(code, '/w/static.jsx')
+  const { s } = createScanBuilder()
+  const hits = await matchJsxRules(ast, [s.jsx('Icon').attr('id')], 'outlined', {
+    file: '/w/static.jsx',
+    info: analyzeModule(ast),
+  })
+  assert.deepEqual(
+    hits.map((hit) => [hit.value, hit.nonStatic]),
+    [
+      ['search', false],
+      [null, true],
+      [null, true],
+    ],
+  )
+})
+
+test('resolveGlobFiles excludes node_modules and outDir unless the glob names them explicitly', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'msb-glob-'))
+  try {
+    await mkdir(path.join(dir, 'src'), { recursive: true })
+    await mkdir(path.join(dir, 'node_modules', 'pkg'), { recursive: true })
+    await mkdir(path.join(dir, 'dist'), { recursive: true })
+    await mkdir(path.join(dir, 'custom', 'out'), { recursive: true })
+    await writeFile(path.join(dir, 'src', 'a.tsx'), '')
+    await writeFile(path.join(dir, 'node_modules', 'pkg', 'b.tsx'), '')
+    await writeFile(path.join(dir, 'dist', 'c.tsx'), '')
+    await writeFile(path.join(dir, 'custom', 'out', 'd.tsx'), '')
+    const all = await resolveGlobFiles([{ glob: '**/*.tsx' }], dir, { outDir: 'custom/out' })
+    const relative = all.map((file) => path.relative(dir, file)).sort()
+    assert.deepEqual(relative, ['dist/c.tsx', 'src/a.tsx'])
+    const explicit = await resolveGlobFiles(
+      [{ glob: 'node_modules/pkg/*.tsx' }, { glob: 'custom/out/*.tsx' }],
+      dir,
+      { outDir: 'custom/out' },
+    )
+    assert.deepEqual(
+      explicit.map((file) => path.relative(dir, file)).sort(),
+      ['custom/out/d.tsx', 'node_modules/pkg/b.tsx'],
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('scanFile shares one parsed module across JSX and call rules', async () => {
+  const code = `import { icon } from 'material-symbols-baseline'\nexport const a = <Icon id="home" />\nexport const b = icon('search')\n`
+  const { s } = createScanBuilder()
+  const entries = [
+    { glob: '**/*.jsx', matcher: () => true, rule: s.jsx('Icon').attr('id') },
+    { glob: '**/*.jsx', matcher: () => true, rule: s.call('material-symbols-baseline', 'icon').arg(0) },
+  ]
+  const resolver = async (specifier) =>
+    specifier === 'material-symbols-baseline' ? '/repo/node_modules/material-symbols-baseline/index.js' : null
+  const hits = await scanFile({
+    file: '/w/app.jsx',
+    code,
+    entries,
+    root: '/w',
+    defaultVariant: 'outlined',
+    resolver,
+  })
+  assert.deepEqual(hits.map((hit) => hit.value).sort(), ['home', 'search'])
+})
+
 test('request ids keep SFC script language suffixes and strip queries', () => {
   assert.deepEqual(parseRequestId('/p/App.vue?vue&type=script&lang.ts'), { file: '/p/App.vue', ext: '.ts' })
   assert.deepEqual(parseRequestId('/p/App.vue?vue&type=script&lang.tsx'), { file: '/p/App.vue', ext: '.tsx' })
@@ -784,4 +914,62 @@ test('JSX spreads handle diamond references without false cycles', async () => {
     info: analyzeModule(cyclicAst),
   })
   assert.deepEqual(cyclicHits, [])
+})
+
+test('node_modules pruning respects scoped packages and follows wrapper re-exports', async () => {
+  const dir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'msb-node-modules-'))
+  try {
+    const targetDir = path.join(dir, 'node_modules', '@myorg', 'target-pkg')
+    const wrapperDir = path.join(dir, 'node_modules', '@company', 'design-system')
+    const unrelatedDir = path.join(dir, 'node_modules', '@myorg', 'unrelated-pkg')
+    await mkdir(targetDir, { recursive: true })
+    await mkdir(wrapperDir, { recursive: true })
+    await mkdir(unrelatedDir, { recursive: true })
+    await writeFile(
+      path.join(unrelatedDir, 'package.json'),
+      JSON.stringify({ name: '@myorg/unrelated-pkg', version: '1.0.0' }),
+    )
+    const targetFile = path.join(targetDir, 'index.js')
+    const wrapperFile = path.join(wrapperDir, 'index.js')
+    const unrelatedFile = path.join(unrelatedDir, 'index.js')
+    const deepFile = path.join(unrelatedDir, 'deep.js')
+    const files = {
+      [targetFile]: `export function icon(name) { return name }`,
+      [wrapperFile]: `export { icon } from '@myorg/target-pkg'`,
+      [unrelatedFile]: `export * from './deep.js'`,
+      [deepFile]: `export const x = 1`,
+    }
+    const loaded = []
+    setModuleInfoResolver(async (file) => {
+      loaded.push(toPosixPath(file))
+      return files[file] ? analyzeModule(parseModule(files[file], file)) : null
+    })
+    const resolver = async (specifier) => {
+      if (specifier === '@myorg/target-pkg') return toPosixPath(targetFile)
+      if (specifier === '@company/design-system') return toPosixPath(wrapperFile)
+      if (specifier === '@myorg/unrelated-pkg') return toPosixPath(unrelatedFile)
+      return null
+    }
+    const { s } = createScanBuilder()
+    const rule = s.call('@myorg/target-pkg', 'icon').arg(0)
+    const mainCode = `
+      import { icon } from '@company/design-system'
+      import { x as unrelated } from '@myorg/unrelated-pkg'
+      export const a = icon('home')
+      export const b = unrelated()
+    `
+    const mainFile = path.join(dir, 'src', 'main.js')
+    const ast = parseModule(mainCode, mainFile)
+    const hits = await matchCallRules(ast, [rule], 'outlined', {
+      file: toPosixPath(mainFile),
+      info: analyzeModule(ast),
+      resolver,
+    })
+    assert.deepEqual(hits.map((hit) => hit.value), ['home'])
+    assert.ok(loaded.includes(toPosixPath(wrapperFile)))
+    assert.ok(!loaded.includes(toPosixPath(deepFile)))
+  } finally {
+    setModuleInfoResolver(null)
+    await rm(dir, { recursive: true, force: true })
+  }
 })

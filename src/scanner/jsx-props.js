@@ -38,7 +38,12 @@ export async function resolveJsxProps(element, context) {
         }
         continue
       }
-      for (const [name, result] of resolved) {
+      if (resolved.unknown) {
+        for (const [name] of props) {
+          props.set(name, { value: null, nonStatic: true })
+        }
+      }
+      for (const [name, result] of resolved.props) {
         props.set(name, result)
       }
     }
@@ -110,11 +115,23 @@ async function resolveSpread(argument, context, seen) {
 async function objectProps(node, context, seen) {
   if (!node || node.type !== 'ObjectExpression') return null
   const result = new Map()
+  let unknown = false
   for (const prop of node.properties) {
     if (prop.type === 'SpreadElement') {
       const inner = await resolveSpread(prop.argument, context, seen)
       if (inner) {
-        for (const [name, value] of inner) result.set(name, value)
+        if (inner.unknown) {
+          for (const [name] of result) {
+            result.set(name, { value: null, nonStatic: true })
+          }
+          unknown = true
+        }
+        for (const [name, value] of inner.props) result.set(name, value)
+      } else {
+        for (const [name] of result) {
+          result.set(name, { value: null, nonStatic: true })
+        }
+        unknown = true
       }
       continue
     }
@@ -126,7 +143,7 @@ async function objectProps(node, context, seen) {
     const value = staticString(prop.value)
     result.set(name, { value, nonStatic: value === null })
   }
-  return result
+  return { props: result, unknown }
 }
 
 /**

@@ -164,6 +164,14 @@ test('CSS scan keeps parent selectors through grouping rules and skips none and 
   ])
 })
 
+test('nested CSS selectors preserve escaped class names across grouping rules', () => {
+  const { s } = createScanBuilder()
+  const root = parseCss(String.raw`.w-1\/2 { @media print { &::before { content: "home"; } } }`)
+  const rule = s.css(String.raw`.w-1\/2::before`).property('content')
+  const hits = matchCssRules(root, [rule], 'outlined')
+  assert.deepEqual(hits.map((hit) => hit.value), ['home'])
+})
+
 test('call matching: direct, alias, namespace, re-export, fallback', async () => {
   const files = {
     '/w/wrapper.js': `export { icon as makeIcon } from 'material-symbols-baseline'`,

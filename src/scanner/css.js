@@ -111,9 +111,9 @@ function parentStyleRule(node) {
 }
 
 function resolveNestedSelectors(rule) {
-  const own = canonSelector(rule.selector)
+  const own = selectorParser().astSync(rule.selector).nodes
   const parent = parentStyleRule(rule)
-  if (!parent) return own
+  if (!parent) return own.map(canonNode)
   const parents = resolveNestedSelectors(parent)
   const out = []
   for (const child of own) {
@@ -124,21 +124,16 @@ function resolveNestedSelectors(rule) {
   return out
 }
 
-function combineNested(parentCanon, childCanon) {
-  const ast = selectorParser().astSync(childCanon)
-  const selector = ast.nodes[0]
-  const hasNesting = selector.nodes.some((node) => node.type === 'nesting')
-  if (!hasNesting) return `${parentCanon} ${childCanon}`.trim()
-  const parentNodes = selectorParser().astSync(parentCanon).nodes[0].nodes
-  const nodes = []
-  for (const node of selector.nodes) {
-    if (node.type === 'nesting') {
-      for (const parentNode of parentNodes) nodes.push(parentNode.clone())
-    } else {
-      nodes.push(node.clone())
-    }
-  }
-  return selectorParser.selector({ nodes }).toString().trim()
+function combineNested(parentCanon, child) {
+  // Canonical values have already been unescaped and cannot be parsed as CSS again.
+  const selector = child.clone()
+  let hasNesting = false
+  selector.walkNesting((node) => {
+    node.value = parentCanon
+    hasNesting = true
+  })
+  const value = canonNode(selector)
+  return hasNesting ? value : `${parentCanon} ${value}`.trim()
 }
 
 function selectorsMatch(ruleSelectors, anchorSelectors) {

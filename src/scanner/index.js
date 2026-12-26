@@ -1,4 +1,4 @@
-import { glob } from 'tinyglobby'
+import { escapePath, glob } from 'tinyglobby'
 import picomatch from 'picomatch'
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
@@ -42,7 +42,7 @@ function globIgnores(pattern, root, outDir) {
   }
   const outDirRelative = outDir ? relativePath(root, path.resolve(root, outDir)) : null
   if (outDirRelative && !outDirRelative.startsWith('..') && !globTargets(pattern, outDirRelative)) {
-    ignore.push(`${outDirRelative}/**`)
+    ignore.push(`${escapePath(outDirRelative)}/**`)
   }
   return ignore
 }

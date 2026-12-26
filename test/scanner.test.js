@@ -579,13 +579,20 @@ test('resolveGlobFiles excludes node_modules and outDir unless the glob names th
 test('per-file scans apply exclusions separately to broad and explicit globs', async () => {
   const root = '/w'
   const { s } = createScanBuilder()
-  const entries = compileMatchers([
-    ...s.files('**/*.jsx', s.jsx('Icon').attr('id')),
-    ...s.files('build/ui/*.jsx', s.jsx('Icon').attr('name')),
-  ], root, { outDir: 'build/ui' })
+  const entries = compileMatchers(
+    [
+      ...s.files('**/*.jsx', s.jsx('Icon').attr('id')),
+      ...s.files('build/ui/*.jsx', s.jsx('Icon').attr('name')),
+    ],
+    root,
+    { outDir: 'build/ui' },
+  )
   const names = async (file) => {
     const hits = await scanFile({
-      file, root, entries, defaultVariant: 'outlined',
+      file,
+      root,
+      entries,
+      defaultVariant: 'outlined',
       code: '<Icon id="home" name="search" />',
     })
     return hits.map((hit) => hit.value)
@@ -594,6 +601,15 @@ test('per-file scans apply exclusions separately to broad and explicit globs', a
   assert.deepEqual(await names('/w/src/node_modules/pkg/b.jsx'), [])
   assert.deepEqual(await names('/w/build/ui/c.jsx'), ['search'])
   assert.deepEqual(await names('/w/build/ui/deep/d.jsx'), [])
+})
+
+test('output directories are literal paths, including glob metacharacters', () => {
+  for (const outDir of ['!dist', 'dist(1)']) {
+    const [entry] = compileMatchers([{ glob: '**/*.js' }], '/w', { outDir })
+    assert.equal(entry.matcher(`${outDir}/a.js`), false)
+    assert.equal(entry.matcher('dist1/a.js'), true)
+    assert.equal(entry.matcher('src/a.js'), true)
+  }
 })
 
 test('scanFile shares one parsed module across JSX and call rules', async () => {

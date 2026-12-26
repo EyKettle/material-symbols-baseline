@@ -12,6 +12,8 @@ Automated patch releases that only refresh upstream Google Fonts assets are omit
 - Keep loop-scoped bindings from hiding outer icon calls or leaking JSX props into loops.
   Follow namespace members through local exports and `export *` chains.
 - Resolve nested CSS selectors across grouping rules, preserve escaped class names, and skip diagnostics for `content: none` and `content: normal`.
+- Resolve CSS `@scope` rules per CSS Cascade 6 and CSS Nesting: prefix plain and leading-combinator scoped selectors with the scope root, replace `&` and `:scope` markers, resolve `<scope-start>` `&` and `:scope` against ancestor style rules, outer scopes, or `:root`, and resolve nested relative `<scope-start>` selectors against the nesting context.
+- Skip diagnostics for empty string CSS `content: ""` values, matching `content: none` and `content: normal`.
 - Apply each scan glob's `node_modules` and output directory exclusions during file changes and initial scans, including output paths containing glob metacharacters.
 
 ## [0.2.1] - 2026-12-25

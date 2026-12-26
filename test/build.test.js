@@ -1074,6 +1074,44 @@ export function App({ v }) {
   }
 })
 
+test('empty string CSS content emits no warning while dynamic content still warns', async () => {
+  const dir = await makeProject()
+  try {
+    await writeFile(path.join(dir, 'src', 'main.jsx'), `import './style.css'\nexport const ready = true\n`)
+    await writeFile(
+      path.join(dir, 'src', 'style.css'),
+      `@import 'material-symbols-baseline/outlined.css';\n.empty::before { content: ""; }\n.dynamic::before { content: var(--icon); }\n`,
+    )
+    const warnings = []
+    const infos = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+      infoOnce: (m) => infos.push(String(m)),
+    }
+    await build({
+      root: dir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins: [
+        fontReducer({
+          root: 'src',
+          logLevel: 'info',
+          scan: (s) =>
+            s.files('**/*.css', s.css('.empty::before, .dynamic::before').property('content')),
+        }),
+      ],
+    })
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0], /icon name is not a static string literal/)
+    assert.ok(infos.some((line) => line.includes('variant "outlined": 0 icon(s)')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('watch rebuild drops removed modules, files and variants', async () => {
   const dir = await makeProject()
   let watcher

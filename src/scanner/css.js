@@ -355,12 +355,13 @@ export function matchCssRules(root, rules, defaultVariant) {
     }
     if (matchedRules.length === 0) return
     const { text, nonStatic, emptyKeyword = false } = parseContentValue(decl.value)
+    const emptyContent = key === 'content' && !nonStatic && (emptyKeyword || text === '')
     for (const matchedRule of matchedRules) {
       const variantResult = variantOfRule(matchedRule, { defaultVariant })
       hits.push({
         rule: matchedRule,
         value: text,
-        emptyContent: key === 'content' && emptyKeyword,
+        emptyContent,
         nonStatic,
         variant: variantResult.variant,
         variantWarn: variantResult.warn,

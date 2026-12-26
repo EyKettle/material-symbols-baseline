@@ -129,7 +129,7 @@ test('CSS matching follows CSS semantics for lists, case, nesting and keywords',
   )
 })
 
-test('CSS scan keeps parent selectors through grouping rules and skips none and normal', async () => {
+test('CSS scan keeps parent selectors through grouping rules and skips empty content', async () => {
   const { s } = createScanBuilder()
   const rule = s.css('.btn::before').property('content')
   const hits = await scanFile({
@@ -158,10 +158,48 @@ test('CSS scan keeps parent selectors through grouping rules and skips none and 
   assert.deepEqual(hits.map((hit) => [hit.value, hit.nonStatic]), [
     ['home', false],
     ['search', false],
-    ['', false],
     ['', true],
     ['bad_icon', false],
   ])
+})
+
+test('CSS scan skips empty string content values', async () => {
+  const { s } = createScanBuilder()
+  const rule = s.css('.card::before').property('content')
+  const hits = await scanFile({
+    file: '/w/style.css',
+    root: '/w',
+    code: '.card::before { content: ""; }',
+    entries: [{ glob: '**/*.css', matcher: () => true, rule }],
+    defaultVariant: 'outlined',
+  })
+  assert.deepEqual(hits, [])
+})
+
+test('CSS scan keeps non-static content values', async () => {
+  const { s } = createScanBuilder()
+  const rule = s.css('.card::before').property('content')
+  const hits = await scanFile({
+    file: '/w/style.css',
+    root: '/w',
+    code: '.card::before { content: var(--icon); }',
+    entries: [{ glob: '**/*.css', matcher: () => true, rule }],
+    defaultVariant: 'outlined',
+  })
+  assert.deepEqual(hits.map((hit) => [hit.value, hit.nonStatic]), [['', true]])
+})
+
+test('CSS scan keeps empty string values for non-content properties', async () => {
+  const { s } = createScanBuilder()
+  const rule = s.css('.card').property('background-image')
+  const hits = await scanFile({
+    file: '/w/style.css',
+    root: '/w',
+    code: '.card { background-image: ""; }',
+    entries: [{ glob: '**/*.css', matcher: () => true, rule }],
+    defaultVariant: 'outlined',
+  })
+  assert.deepEqual(hits.map((hit) => [hit.value, hit.nonStatic]), [['', false]])
 })
 
 test('nested CSS selectors preserve escaped class names across grouping rules', () => {

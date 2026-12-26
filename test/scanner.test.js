@@ -266,9 +266,12 @@ test('call matching follows namespace bindings through local and star re-exports
     import { msb } from './wrap.js'
     import { icons } from './local.js'
     import { msb as fromBarrel } from './barrel.js'
+    import * as barrel from './barrel.js'
     msb.icon('home')
     icons.icon('search')
     fromBarrel.icon('menu')
+    barrel.msb['icon']('info')
+    barrel['msb.icon']('add')
     icons('delete')
     fromBarrel.other('settings')
   `
@@ -282,6 +285,7 @@ test('call matching follows namespace bindings through local and star re-exports
     ['home', 'hit'],
     ['search', 'hit'],
     ['menu', 'hit'],
+    ['info', 'hit'],
   ])
 })
 

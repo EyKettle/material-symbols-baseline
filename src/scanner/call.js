@@ -6,8 +6,8 @@ import { resolveCallTarget } from './resolution.js'
 function calleeShape(node, info, scope) {
   if (!node) return null
   if (node.type === 'Identifier') return { type: 'identifier', name: node.name }
-  if (node.type === 'MemberExpression') {
-    if (node.object.type !== 'Identifier') return null
+  const properties = []
+  while (node.type === 'MemberExpression') {
     let property = null
     if (!node.computed && node.property.type === 'Identifier') {
       property = node.property.name
@@ -16,10 +16,12 @@ function calleeShape(node, info, scope) {
       if (literal !== null) property = literal
       else if (node.property.type === 'Identifier') property = lookupConst(info, node.property.name, scope)
     }
-    if (property === null) return null
-    return { type: 'member', object: node.object.name, property }
+    if (property === null || property.includes('.')) return null
+    properties.push(property)
+    node = node.object
   }
-  return null
+  if (node.type !== 'Identifier') return null
+  return { type: 'member', object: node.name, property: properties.reverse().join('.') }
 }
 
 /**

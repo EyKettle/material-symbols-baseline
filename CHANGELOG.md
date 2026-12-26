@@ -7,6 +7,13 @@ Automated patch releases that only refresh upstream Google Fonts assets are omit
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep loop-scoped bindings from hiding outer icon calls or leaking JSX props into loops.
+  Follow namespace members through local exports and `export *` chains.
+- Resolve nested CSS selectors across grouping rules, preserve escaped class names, and skip diagnostics for `content: none` and `content: normal`.
+- Apply each scan glob's `node_modules` and output directory exclusions during file changes and initial scans, including output paths containing glob metacharacters.
+
 ## [0.2.1] - 2026-12-25
 
 ### Changed

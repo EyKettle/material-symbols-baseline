@@ -219,6 +219,90 @@ export const a = icon('home')
   }
 })
 
+test('build scans icons inside plain scoped selectors and nested @scope scope-start', async () => {
+  const dir = await makeProject()
+  try {
+    await writeFile(path.join(dir, 'src', 'main.jsx'), `import './style.css'\nexport const ready = true\n`)
+    await writeFile(
+      path.join(dir, 'src', 'style.css'),
+      `@import 'material-symbols-baseline/outlined.css';\n@scope (.card) { .title::before { content: "home"; } }\n.card { @scope (& > .item) { &::before { content: "search"; } } }\n`,
+    )
+    const warnings = []
+    const infos = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+      infoOnce: (m) => infos.push(String(m)),
+    }
+    await build({
+      root: dir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins: [
+        fontReducer({
+          root: 'src',
+          logLevel: 'info',
+          scan: (s) =>
+            s.files(
+              '**/*.css',
+              s.css('.card .title::before, .card > .item::before').property('content'),
+            ),
+        }),
+      ],
+    })
+    const files = await listDist(dir)
+    const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
+    assert.equal(woff.length, 1)
+    assert.ok(files[woff[0]].byteLength > 1000)
+    assert.equal(warnings.length, 0)
+    assert.ok(infos.some((line) => line.includes('variant "outlined": 2 icon(s)')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('build scans icons inside CSS @scope rules', async () => {
+  const dir = await makeProject()
+  try {
+    await writeFile(path.join(dir, 'src', 'main.jsx'), `import './style.css'\nexport const ready = true\n`)
+    await writeFile(
+      path.join(dir, 'src', 'style.css'),
+      `@import 'material-symbols-baseline/outlined.css';\n.card { @scope (&) { &::before { content: "home"; } } }\n`,
+    )
+    const warnings = []
+    const infos = []
+    const logger = {
+      warn: (m) => warnings.push(String(m)),
+      info: (m) => infos.push(String(m)),
+      error: () => {},
+      warnOnce: (m) => warnings.push(String(m)),
+      infoOnce: (m) => infos.push(String(m)),
+    }
+    await build({
+      root: dir,
+      logLevel: 'silent',
+      customLogger: logger,
+      plugins: [
+        fontReducer({
+          root: 'src',
+          logLevel: 'info',
+          scan: (s) => s.files('**/*.css', s.css('.card::before').property('content')),
+        }),
+      ],
+    })
+    const files = await listDist(dir)
+    const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
+    assert.equal(woff.length, 1)
+    assert.ok(files[woff[0]].byteLength > 1000)
+    assert.equal(warnings.length, 0)
+    assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s)')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('dev server serves the full font and rewrites the CSS entry', async () => {
   const dir = await makeProject()
   const server = await createServer({

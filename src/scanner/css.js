@@ -3,7 +3,7 @@ import selectorParser from 'postcss-selector-parser'
 import valueParser from 'postcss-value-parser'
 import { variantOfRule } from './builder.js'
 
-function canonNode(node) {
+function canonNode(node, replacements) {
   switch (node.type) {
     case 'selector': {
       const parts = []
@@ -12,7 +12,7 @@ function canonNode(node) {
           const value = child.value.trim() || ' '
           parts.push(value === ' ' ? ' ' : ` ${value} `)
         } else {
-          parts.push(canonNode(child))
+          parts.push(canonNode(child, replacements))
         }
       }
       return parts.join('').replace(/\s+/g, ' ').trim()
@@ -34,10 +34,14 @@ function canonNode(node) {
       return out
     }
     case 'pseudo': {
+      if (replacements?.scope && isScopePseudo(node)) return replacements.scope
       const value = node.value.startsWith(':') ? node.value : `:${node.value}`
       if (!node.nodes || node.nodes.length === 0) return value
-      return `${value}(${node.nodes.map(canonNode).join(',')})`
+      return `${value}(${node.nodes.map((child) => canonNode(child, replacements)).join(',')})`
     }
+    case 'nesting':
+      if (replacements?.nesting) return replacements.nesting
+      return node.value ?? ''
     case 'string':
       return JSON.stringify(node.value)
     case 'comment':
@@ -47,9 +51,13 @@ function canonNode(node) {
   }
 }
 
+function isScopePseudo(node) {
+  return node.value.toLowerCase() === ':scope' && (!node.nodes || node.nodes.length === 0)
+}
+
 function canonSelector(selector) {
   const ast = selectorParser().astSync(selector)
-  return ast.nodes.map(canonNode)
+  return ast.nodes.map((node) => canonNode(node))
 }
 
 function canonicalAnchor(selector) {
@@ -102,6 +110,10 @@ function parseContentValue(value) {
 
 const GROUPING_AT_RULES = new Set(['media', 'supports', 'container', 'layer', 'starting-style'])
 
+function isScopeAtRule(node) {
+  return node?.type === 'atrule' && node.name.toLowerCase() === 'scope'
+}
+
 function parentStyleRule(node) {
   let parent = node.parent
   while (parent?.type === 'atrule' && GROUPING_AT_RULES.has(parent.name.toLowerCase())) {
@@ -110,18 +122,194 @@ function parentStyleRule(node) {
   return parent?.type === 'rule' ? parent : null
 }
 
-function resolveNestedSelectors(rule) {
-  const own = selectorParser().astSync(rule.selector).nodes
-  const parent = parentStyleRule(rule)
-  if (!parent) return own.map(canonNode)
-  const parents = resolveNestedSelectors(parent)
+function nearestScopeAncestor(node) {
+  let parent = node.parent
+  while (parent) {
+    if (isScopeAtRule(parent)) return parent
+    parent = parent.parent
+  }
+  return null
+}
+
+function parseScopeStart(params) {
+  const nodes = valueParser(params).nodes.filter((node) => node.type !== 'space' && node.type !== 'comment')
+  const first = nodes[0]
+  if (first?.type !== 'function' || first.value !== '') return null
+  const selector = valueParser.stringify(first.nodes).trim()
+  return selector || null
+}
+
+function scopeContext(scopeAtRule) {
+  let parent = scopeAtRule.parent
+  while (parent?.type === 'atrule' && GROUPING_AT_RULES.has(parent.name.toLowerCase())) {
+    parent = parent.parent
+  }
+  if (parent?.type === 'rule') return { rule: parent, outerScope: nearestScopeAncestor(scopeAtRule) }
+  if (isScopeAtRule(parent)) return { outerScope: parent }
+  return null
+}
+
+function resolveScopeRoot(scopeAtRule) {
+  const scopeStart = parseScopeStart(scopeAtRule.params ?? '')
+  if (!scopeStart) return [':scope']
+  const selectors = selectorParser().astSync(scopeStart).nodes
+  const context = scopeContext(scopeAtRule)
+  const parentSelectors = context?.rule ? resolveRuleSelectors(context.rule) : null
+  const outerRoots = context?.outerScope ? resolveScopeRoot(context.outerScope) : null
+  return resolveScopeStartSelectors(selectors, {
+    parentSelectors,
+    outerRoots: outerRoots ?? [':root'],
+    prefixPlainByOuterRoot: Boolean(context?.outerScope && !context?.rule),
+  })
+}
+
+function selectorHasNesting(selector) {
+  let found = false
+  selector.walkNesting(() => {
+    found = true
+  })
+  return found
+}
+
+function selectorHasScope(selector) {
+  let found = false
+  selector.walk((node) => {
+    if (node.type === 'pseudo' && isScopePseudo(node)) found = true
+  })
+  return found
+}
+
+function startsWithCombinator(selector) {
+  const first = selector.nodes.find((node) => node.type !== 'comment')
+  return first?.type === 'combinator'
+}
+
+function resolveScopeStartSelectors(selectors, { parentSelectors, outerRoots, prefixPlainByOuterRoot }) {
   const out = []
-  for (const child of own) {
-    for (const parentSelector of parents) {
-      out.push(combineNested(parentSelector, child))
+  for (const selector of selectors) {
+    const hasNesting = selectorHasNesting(selector)
+    const hasScope = selectorHasScope(selector)
+    const relative = startsWithCombinator(selector)
+    if (parentSelectors) {
+      if (!hasNesting && hasScope && !relative) {
+        for (const outerRoot of outerRoots) {
+          out.push(canonNode(selector, { scope: outerRoot }))
+        }
+        continue
+      }
+      if (hasNesting || hasScope) {
+        const scopeRoots = hasScope ? outerRoots : [undefined]
+        for (const parentSelector of parentSelectors) {
+          for (const scopeRoot of scopeRoots) {
+            const rendered = canonNode(selector, {
+              nesting: hasNesting ? parentSelector : undefined,
+              scope: hasScope ? scopeRoot : undefined,
+            })
+            out.push(relative ? `${parentSelector} ${rendered}`.trim() : rendered)
+          }
+        }
+        continue
+      }
+      for (const parentSelector of parentSelectors) {
+        out.push(combineNested(parentSelector, selector))
+      }
+      continue
+    }
+    if (hasNesting || hasScope) {
+      for (const outerRoot of outerRoots) {
+        const rendered = canonNode(selector, {
+          nesting: hasNesting ? outerRoot : undefined,
+          scope: hasScope ? outerRoot : undefined,
+        })
+        out.push(relative ? `${outerRoot} ${rendered}`.trim() : rendered)
+      }
+      continue
+    }
+    if (prefixPlainByOuterRoot || relative) {
+      for (const outerRoot of outerRoots) {
+        out.push(combineNested(outerRoot, selector))
+      }
+      continue
+    }
+    out.push(canonNode(selector))
+  }
+  return out
+}
+
+function resolveScopedRuleSelectors(selectors, scopeRoots) {
+  const out = []
+  for (const selector of selectors) {
+    const hasNesting = selectorHasNesting(selector)
+    const hasScope = selectorHasScope(selector)
+    const relative = startsWithCombinator(selector)
+    for (const scopeRoot of scopeRoots) {
+      const replacements = {
+        nesting: hasNesting ? scopeRoot : undefined,
+        scope: hasScope ? scopeRoot : undefined,
+      }
+      if (relative) {
+        out.push(`${scopeRoot} ${canonNode(selector, replacements)}`.trim())
+      } else if (hasNesting || hasScope) {
+        out.push(canonNode(selector, replacements))
+      } else {
+        out.push(`${scopeRoot} ${canonNode(selector)}`.trim())
+      }
     }
   }
   return out
+}
+
+function resolveNestedRuleSelectors(selectors, parentSelectors, scopeRoots) {
+  const out = []
+  for (const selector of selectors) {
+    const hasNesting = selectorHasNesting(selector)
+    const hasScope = selectorHasScope(selector)
+    const relative = startsWithCombinator(selector)
+    if (scopeRoots && hasScope) {
+      for (const parentSelector of parentSelectors) {
+        for (const scopeRoot of scopeRoots) {
+          const rendered = canonNode(selector, {
+            nesting: hasNesting ? parentSelector : undefined,
+            scope: scopeRoot,
+          })
+          out.push(hasNesting && !relative ? rendered : `${parentSelector} ${rendered}`.trim())
+        }
+      }
+      continue
+    }
+    if (scopeRoots && relative && hasNesting) {
+      for (const parentSelector of parentSelectors) {
+        out.push(`${parentSelector} ${canonNode(selector, { nesting: parentSelector })}`.trim())
+      }
+      continue
+    }
+    for (const parentSelector of parentSelectors) {
+      out.push(combineNested(parentSelector, selector))
+    }
+  }
+  return out
+}
+
+function resolveRuleSelectors(rule) {
+  const selectors = selectorParser().astSync(rule.selector).nodes
+  const parent = parentStyleRule(rule)
+  const scope = nearestScopeAncestor(rule)
+  const scopeRoots = scope ? resolveScopeRoot(scope) : null
+  if (parent) {
+    return resolveNestedRuleSelectors(selectors, resolveRuleSelectors(parent), scopeRoots)
+  }
+  if (scopeRoots) return resolveScopedRuleSelectors(selectors, scopeRoots)
+  return selectors.map((selector) => canonNode(selector))
+}
+
+function resolveDeclarationSelectors(decl) {
+  let parent = decl.parent
+  while (parent?.type === 'atrule' && GROUPING_AT_RULES.has(parent.name.toLowerCase())) {
+    parent = parent.parent
+  }
+  if (parent?.type === 'rule') return resolveRuleSelectors(parent)
+  if (isScopeAtRule(parent)) return resolveScopeRoot(parent)
+  return null
 }
 
 function combineNested(parentCanon, child) {
@@ -158,9 +346,8 @@ export function matchCssRules(root, rules, defaultVariant) {
   root.walkDecls((decl) => {
     const key = decl.prop.toLowerCase()
     if (!byProperty.has(key)) return
-    const parent = parentStyleRule(decl)
-    if (!parent) return
-    const ruleSelectors = resolveNestedSelectors(parent)
+    const ruleSelectors = resolveDeclarationSelectors(decl)
+    if (!ruleSelectors) return
     let matchedRules = []
     for (const rule of byProperty.get(key)) {
       const anchor = anchorCache.get(rule.anchor.selector)

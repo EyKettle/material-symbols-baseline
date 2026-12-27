@@ -2,7 +2,7 @@
 
 English | [中文][zh-doc]
 
-Material Symbols Baseline ships static WOFF2 fonts calibrated to the `mixed` preset (`scale = 1.2`, `targetCy = 362 / 960 ≈ 0.3771 em`) so inline icons share a visual center and optical weight with mixed Chinese and Latin text without wrapper elements or CSS offsets.
+Material Symbols Baseline ships static WOFF2 fonts calibrated to the `mixed` preset (`scale = 1.2`, `targetCy = 362 / 960 ≈ 0.3771 em`) so inline icons share a visual center and optical weight with mixed CJK/Latin text without wrapper elements or CSS offsets.
 Consumers targeting single-script layouts or custom typography select `'cjk'`, `'latin'`, or `{ scale, targetCy }` through the Vite plugin `metrics` option, which derives the target font metrics in binary TrueType tables without re-encoding `gvar` variation deltas or bundling extra font files.
 
 - [ Package overview ][readme]
@@ -63,7 +63,7 @@ Three named presets correspond to the script targets above (parallel to [Apple S
 
 | Preset | `scale` | Target $c_y$ (`em`) | Effective $c_y$ (`em`) | `960`-UPM `(dx, dy, advance)` | `18dp` square (`em`) | `20dp` circle (`em`) | `hhea` / typo `(ascent, descent)` | `usWin` `(ascent, descent)` | Target layout |
 | --- | ---: | ---: | ---: | --- | ---: | ---: | --- | --- | --- |
-| `mixed` (default) | `1.2` | `0.3771` (`362/960`) | `0.377083` | `(-96, -214, 960)` | `0.900` | `1.000` | `(842, -118)` | `(968, 231)` | Mixed Chinese/English UI and general prose |
+| `mixed` (default) | `1.2` | `0.3771` (`362/960`) | `0.377083` | `(-96, -214, 960)` | `0.900` | `1.000` | `(842, -118)` | `(968, 231)` | Mixed CJK/Latin UI and general prose |
 | `cjk` | `1.2` | `0.3802` (`365/960`) | `0.380208` | `(-96, -211, 960)` | `0.900` | `1.000` | `(845, -115)` | `(971, 228)` | Dense CJK-only typography aligned to `+0.380 em` |
 | `latin` | `1.0` | `0.3594` (`345/960`) | `0.359375` | `(-80, -135, 800)` | `0.750` | `0.833` | `(745, -55)` | `(850, 149)` | Compact Latin-only UI aligned to cap center (`0.1.x` baseline) |
 

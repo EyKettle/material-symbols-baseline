@@ -10,222 +10,202 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-test('call matching: direct, alias, namespace, re-export, fallback', async () => {
-  const files = {
-    '/w/wrapper.js': `export { icon as makeIcon } from 'material-symbols-baseline'`,
-    '/w/main.js': `
-      import { icon as aliasIcon } from 'material-symbols-baseline'
-      import * as msb from 'material-symbols-baseline'
-      import { makeIcon } from './wrapper.js'
-      import { icon } from 'some-other-package'
-      const a = aliasIcon('home')
-      const b = msb.icon('search')
-      const c = makeIcon('menu')
-      const d = icon('delete')
-    `,
-  }
-  await withModuleInfoResolver(async (file) => {
-    if (file === '/w/wrapper.js') return analyzeModule(parseModule(files['/w/wrapper.js'], file))
-    return null
-  }, async () => {
-    const resolver = async (specifier) => {
-      if (specifier === './wrapper.js') return '/w/wrapper.js'
-      return null
-    }
-    const ast = parseModule(files['/w/main.js'], '/w/main.js')
-    const info = analyzeModule(ast)
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
-    assert.deepEqual(
-      hits.map((hit) => [hit.value, hit.resolution?.state ?? 'hit']),
-      [
-        ['home', 'hit'],
-        ['search', 'hit'],
-        ['menu', 'hit'],
-        ['delete', 'unresolved'],
-      ],
-    )
-  })
-})
+const typeShadowFiles = {
+  '/pkg/index.js': `export function icon(name) { return name }`,
+  '/w/type-import.ts': `import type { icon } from 'material-symbols-baseline'\nexport const a = icon('home')`,
+  '/w/type-reexport.ts': `export type { icon } from 'material-symbols-baseline'`,
+  '/w/type-main.ts': `import { icon } from './type-reexport.ts'\nexport const a = icon('home')`,
+  '/w/local-shadow.ts': `import { icon } from 'material-symbols-baseline'\nconst icon = (name: string) => name\nexport const a = icon('home')`,
+  '/w/param-shadow.ts': `import { icon } from 'material-symbols-baseline'\nexport function f(icon: (name: string) => string) { return icon('delete') }\nexport function g() { return icon('search') }`,
+  '/w/catch-shadow.ts': `import { icon } from 'material-symbols-baseline'\nexport function f() { try { throw 1 } catch (icon) { return icon('menu') } }`,
+  '/w/fn-shadow.ts': `import { icon } from 'material-symbols-baseline'\nexport function f() { function icon(name) { return name } return icon('settings') }`,
+}
 
-test('call matching ignores same-named export defined outside the target package', async () => {
-  const files = {
-    '/w/fake.js': `export function icon(name) { return name }`,
-    '/w/wrap.js': `export { icon } from '/w/fake.js'`,
-    '/pkg/index.js': `export { icon } from './icon.js'`,
-    '/pkg/icon.js': `export function icon(name) { return name }`,
-  }
-  await withModuleInfoResolver(async (file) => {
-    if (files[file]) return analyzeModule(parseModule(files[file], file))
-    return null
-  }, async () => {
-    const resolver = async (specifier, importer) => {
-      if (specifier === './wrap.js') return '/w/wrap.js'
-      if (specifier === 'material-symbols-baseline') return '/pkg/index.js'
-      if (specifier === './icon.js' && importer === '/pkg/index.js') return '/pkg/icon.js'
-      if (specifier === '/w/fake.js') return '/w/fake.js'
-      return null
-    }
-    const code = `import { icon as w } from './wrap.js'\nimport { icon } from 'material-symbols-baseline'\nw('home'); icon('search')`
-    const ast = parseModule(code, '/w/main.js')
-    const info = analyzeModule(ast)
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
-    assert.deepEqual(hits.map((hit) => [hit.value, hit.resolution?.state ?? 'hit']), [['search', 'hit']])
-  })
-})
+const typeShadowResolverMap = {
+  'material-symbols-baseline': '/pkg/index.js',
+  './type-reexport.ts': '/w/type-reexport.ts',
+}
 
-test('call matching follows namespace bindings through local and star re-exports', async () => {
-  const files = {
-    '/w/wrap.js': `export * as msb from 'material-symbols-baseline'`,
-    '/w/local.js': `import * as icons from 'material-symbols-baseline'; export { icons }`,
-    '/w/barrel.js': `export * from './wrap.js'`,
-  }
-  await withModuleInfoResolver(async (file) => {
-    if (files[file]) return analyzeModule(parseModule(files[file], file))
-    return null
-  }, async () => {
-    const resolver = async (specifier) => {
-      if (specifier.startsWith('./')) return `/w/${specifier.slice(2)}`
+const callCases = [
+  ['call matching: direct, alias, namespace, re-export, fallback', {
+    files: {
+      '/w/wrapper.js': `export { icon as makeIcon } from 'material-symbols-baseline'`,
+      '/w/main.js': `import { icon as aliasIcon } from 'material-symbols-baseline'\nimport * as msb from 'material-symbols-baseline'\nimport { makeIcon } from './wrapper.js'\nimport { icon } from 'some-other-package'\nconst a = aliasIcon('home')\nconst b = msb.icon('search')\nconst c = makeIcon('menu')\nconst d = icon('delete')`,
+    },
+    file: '/w/main.js',
+    resolverMap: { './wrapper.js': '/w/wrapper.js' },
+    expected: [['home', false, 'outlined', 'hit'], ['search', false, 'outlined', 'hit'], ['menu', false, 'outlined', 'hit'], ['delete', false, 'outlined', 'unresolved']],
+  }],
+  ['call matching ignores same-named export defined outside the target package', {
+    files: {
+      '/w/fake.js': `export function icon(name) { return name }`,
+      '/w/wrap.js': `export { icon } from '/w/fake.js'`,
+      '/pkg/index.js': `export { icon } from './icon.js'`,
+      '/pkg/icon.js': `export function icon(name) { return name }`,
+    },
+    file: '/w/main.js',
+    code: `import { icon as w } from './wrap.js'\nimport { icon } from 'material-symbols-baseline'\nw('home'); icon('search')`,
+    resolverMap: {
+      './wrap.js': '/w/wrap.js',
+      'material-symbols-baseline': '/pkg/index.js',
+      './icon.js\0/pkg/index.js': '/pkg/icon.js',
+      '/w/fake.js': '/w/fake.js',
+    },
+    expected: [['search', false, 'outlined', 'hit']],
+  }],
+  ['call matching follows namespace bindings through local and star re-exports', {
+    files: {
+      '/w/wrap.js': `export * as msb from 'material-symbols-baseline'`,
+      '/w/local.js': `import * as icons from 'material-symbols-baseline'; export { icons }`,
+      '/w/barrel.js': `export * from './wrap.js'`,
+    },
+    file: '/w/main.js',
+    code: `import { msb } from './wrap.js'\nimport { icons } from './local.js'\nimport { msb as fromBarrel } from './barrel.js'\nimport * as barrel from './barrel.js'\nmsb.icon('home')\nicons.icon('search')\nfromBarrel.icon('menu')\nbarrel.msb['icon']('info')\nbarrel['msb.icon']('add')\nicons('delete')\nfromBarrel.other('settings')`,
+    resolver: async (specifier) => (specifier.startsWith('./') ? `/w/${specifier.slice(2)}` : null),
+    expected: [['home', false, 'outlined', 'hit'], ['search', false, 'outlined', 'hit'], ['menu', false, 'outlined', 'hit'], ['info', false, 'outlined', 'hit']],
+  }],
+  ['call matching does not hit other exports of the target package', {
+    files: {
+      '/pkg/index.js': `export { icon } from './icon.js'\nexport function other(name) { return name }`,
+      '/pkg/icon.js': `export function icon(name) { return name }`,
+    },
+    file: '/w/main.js',
+    code: `import { other, icon } from 'material-symbols-baseline'\nother('home'); icon('search')`,
+    resolverMap: { 'material-symbols-baseline': '/pkg/index.js', './icon.js\0/pkg/index.js': '/pkg/icon.js' },
+    expected: [['search', false, 'outlined', 'hit']],
+  }],
+  ['call matching does not hit a namespace object called directly', {
+    files: {
+      '/pkg/index.js': `export function icon(name) { return name }`,
+      '/w/wrap.js': `export * as icon from 'material-symbols-baseline'`,
+    },
+    file: '/w/main.js',
+    code: `import { icon } from './wrap.js'\nicon('home')`,
+    resolverMap: { './wrap.js': '/w/wrap.js', 'material-symbols-baseline\0/w/wrap.js': '/pkg/index.js' },
+    expected: [],
+  }],
+  ['unresolved call with a missing argument still reports nonStatic', {
+    file: '/w/main.js',
+    code: `import { icon } from 'some-alias'\nicon()`,
+    resolver: async () => null,
+    expected: [[null, true, 'outlined', 'unresolved']],
+  }],
+  ['call matching counts function-local aliases and computed member calls', {
+    files: { '/pkg/index.js': `export function icon(name) { return name }` },
+    file: '/w/main.js',
+    code: `import { icon } from 'material-symbols-baseline'\nimport * as msb from 'material-symbols-baseline'\nexport function A() { const g = icon; return g('home') }\nexport function B() { const key = 'icon'; return msb['search']('search') + msb[key]('menu') }\nexport function C(dynamic) { return msb[dynamic]('delete') }`,
+    resolverMap: { 'material-symbols-baseline': '/pkg/index.js' },
+    expected: [['home', false, 'outlined', 'hit'], ['menu', false, 'outlined', 'hit']],
+  }],
+  ['external and virtual call targets are definite non-targets without fallback warnings', {
+    file: '/w/ext.js',
+    code: `import { icon } from 'external-lib'\nimport { icon as virtualIcon } from 'virtual-mod'\nicon('home')\nvirtualIcon('search')`,
+    resolver: async (specifier) => {
+      if (specifier === 'external-lib') return { id: 'external-lib', external: true }
+      if (specifier === 'virtual-mod') return '\0virtual-mod'
+      if (specifier === 'material-symbols-baseline') return '/repo/node_modules/material-symbols-baseline/index.js'
       return null
-    }
-    const code = `
-      import { msb } from './wrap.js'
-      import { icons } from './local.js'
-      import { msb as fromBarrel } from './barrel.js'
-      import * as barrel from './barrel.js'
-      msb.icon('home')
-      icons.icon('search')
-      fromBarrel.icon('menu')
-      barrel.msb['icon']('info')
-      barrel['msb.icon']('add')
-      icons('delete')
-      fromBarrel.other('settings')
-    `
-    const ast = parseModule(code, '/w/main.js')
-    const info = analyzeModule(ast)
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
-    assert.deepEqual(hits.map((hit) => [hit.value, hit.resolution?.state ?? 'hit']), [
-      ['home', 'hit'],
-      ['search', 'hit'],
-      ['menu', 'hit'],
-      ['info', 'hit'],
-    ])
-  })
-})
+    },
+    expected: [],
+  }],
+  ['type-only imports are ignored', { files: typeShadowFiles, file: '/w/type-import.ts', resolverMap: typeShadowResolverMap, expected: [] }],
+  ['type-only re-exports are ignored', { files: typeShadowFiles, file: '/w/type-main.ts', resolverMap: typeShadowResolverMap, expected: [] }],
+  ['local declarations shadow imported calls', { files: typeShadowFiles, file: '/w/local-shadow.ts', resolverMap: typeShadowResolverMap, expected: [] }],
+  ['parameter declarations shadow imported calls only in their function', { files: typeShadowFiles, file: '/w/param-shadow.ts', resolverMap: typeShadowResolverMap, expected: [['search', false, 'outlined', 'hit']] }],
+  ['catch declarations shadow imported calls only in the catch block', { files: typeShadowFiles, file: '/w/catch-shadow.ts', resolverMap: typeShadowResolverMap, expected: [] }],
+  ['function declarations shadow imported calls only in their function', { files: typeShadowFiles, file: '/w/fn-shadow.ts', resolverMap: typeShadowResolverMap, expected: [] }],
+  ['loop bindings shadow imported calls only inside the loop', {
+    file: '/w/loops.jsx',
+    code: `import { icon } from 'material-symbols-baseline'\nconst props = { id: 'menu' }\nfunction render(items) {\n  icon('home')\n  for (const icon of items) icon('delete')\n  for (let icon in items) console.log(icon)\n  for (let icon = 0; icon < items.length; icon++) console.log(icon)\n  for (const props of items) renderItem(<Icon {...props} />)\n  icon('search')\n  return <Icon {...props} />\n}\nfunction withVar(items) {\n  for (var icon of items) console.log(icon)\n  icon('settings')\n}`,
+    expected: [['home', false, 'outlined', 'hit'], ['search', false, 'outlined', 'hit']],
+  }],
+  ['CJS target modules resolve as a hit without ESM export syntax', {
+    files: {
+      '/pkg/index.js': `exports.icon = function (name) { return name }`,
+      '/w/main.js': `import { icon } from 'material-symbols-baseline'\nexport const a = icon('home')`,
+    },
+    file: '/w/main.js',
+    resolverMap: { 'material-symbols-baseline': '/pkg/index.js' },
+    expected: [['home', false, 'outlined', 'hit']],
+  }],
+  ['decorators parse and decorated modules still match icon calls', {
+    files: {
+      '/pkg/index.js': `export function icon(name) { return name }`,
+      '/w/dec.ts': `import { icon } from 'material-symbols-baseline'\nfunction dec(t) { return t }\n@dec\nclass El {}\nexport const a = icon('home')\nexport { El }`,
+    },
+    file: '/w/dec.ts',
+    resolverMap: { 'material-symbols-baseline': '/pkg/index.js' },
+    expected: [['home', false, 'outlined', 'hit']],
+  }],
+  ['CJS target inside a nested namespace call resolves as a hit', {
+    files: {
+      '/pkg/index.cjs': `exports.icon = function (name) { return name }`,
+      '/w/main.js': `import * as ns from 'material-symbols-baseline'\nexport const a = ns.icon('home')`,
+    },
+    file: '/w/main.js',
+    resolverMap: { 'material-symbols-baseline': '/pkg/index.cjs' },
+    expected: [['home', false, 'outlined', 'hit']],
+  }],
+  ['call aliases evaluate in their defining lexical scope', {
+    files: { '/pkg/index.js': `export function icon(name) { return name }` },
+    file: '/w/alias.ts',
+    code: `import { icon } from 'material-symbols-baseline'\nconst topIcon = icon\nexport function render(icon: string) { return topIcon('home') }\nexport function other() { const icon = (name: string) => name; return topIcon('search') + icon('menu') }`,
+    resolverMap: { 'material-symbols-baseline': '/pkg/index.js' },
+    expected: [['home', false, 'outlined', 'hit'], ['search', false, 'outlined', 'hit']],
+  }],
+]
 
-test('call matching does not hit other exports of the target package', async () => {
-  const files = {
-    '/pkg/index.js': `export { icon } from './icon.js'\nexport function other(name) { return name }`,
-    '/pkg/icon.js': `export function icon(name) { return name }`,
+function resolverFromMap(map) {
+  return async (specifier, importer) => {
+    const keyed = map[`${specifier}\0${importer}`]
+    if (keyed !== undefined) return keyed
+    return map[specifier] ?? null
   }
-  await withModuleInfoResolver(async (file) => {
-    if (files[file]) return analyzeModule(parseModule(files[file], file))
-    return null
-  }, async () => {
-    const resolver = async (specifier, importer) => {
-      if (specifier === 'material-symbols-baseline') return '/pkg/index.js'
-      if (specifier === './icon.js' && importer === '/pkg/index.js') return '/pkg/icon.js'
-      return null
-    }
-    const code = `import { other, icon } from 'material-symbols-baseline'\nother('home'); icon('search')`
-    const ast = parseModule(code, '/w/main.js')
-    const info = analyzeModule(ast)
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
-    assert.deepEqual(hits.map((hit) => hit.value), ['search'])
-  })
-})
+}
 
-test('call matching does not hit a namespace object called directly', async () => {
-  const files = {
-    '/pkg/index.js': `export function icon(name) { return name }`,
-    '/w/wrap.js': `export * as icon from 'material-symbols-baseline'`,
-  }
-  await withModuleInfoResolver(async (file) => {
-    if (files[file]) return analyzeModule(parseModule(files[file], file))
-    return null
-  }, async () => {
-    const resolver = async (specifier, importer) => {
-      if (specifier === './wrap.js') return '/w/wrap.js'
-      if (specifier === 'material-symbols-baseline' && importer === '/w/wrap.js') return '/pkg/index.js'
-      return null
-    }
-    const code = `import { icon } from './wrap.js'\nicon('home')`
-    const ast = parseModule(code, '/w/main.js')
-    const info = analyzeModule(ast)
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
-    assert.deepEqual(hits, [])
-  })
-})
+function summarizeCalls(hits) {
+  return hits.map((hit) => [hit.value, hit.nonStatic, hit.variant, hit.resolution?.state ?? 'hit'])
+}
 
-test('unresolved call with a missing argument still reports nonStatic', async () => {
-  const code = `import { icon } from 'some-alias'\nicon()`
-  const ast = parseModule(code, '/w/main.js')
+async function runCallCase(testCase) {
+  const source = testCase.code ?? testCase.files[testCase.file]
+  const ast = parseModule(source, testCase.file)
   const info = analyzeModule(ast)
-  const resolver = async () => null
   const { s } = createScanBuilder()
   const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-  const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
-  assert.equal(hits.length, 1)
-  assert.equal(hits[0].nonStatic, true)
-  assert.equal(hits[0].resolution?.state, 'unresolved')
-})
+  const resolver = testCase.resolver
+    ? (...args) => testCase.resolver(...args)
+    : testCase.resolverMap ? resolverFromMap(testCase.resolverMap) : undefined
+  const hits = await matchCallRules(ast, [rule], 'outlined', { file: testCase.file, info, resolver })
+  assert.deepEqual(summarizeCalls(hits), testCase.expected, testCase.name)
+}
 
-test('call matching counts function-local aliases and computed member calls', async () => {
-  const code = `
-    import { icon } from 'material-symbols-baseline'
-    import * as msb from 'material-symbols-baseline'
-    export function A() {
-      const g = icon
-      return g('home')
-    }
-    export function B() {
-      const key = 'icon'
-      return msb['search']('search') + msb[key]('menu')
-    }
-    export function C(dynamic) {
-      return msb[dynamic]('delete')
-    }
-  `
-  const ast = parseModule(code, '/w/main.js')
-  const info = analyzeModule(ast)
-  const resolver = async (specifier) => (specifier === 'material-symbols-baseline' ? '/pkg/index.js' : null)
-  await withModuleInfoResolver(async (file) => {
-    if (file === '/pkg/index.js') {
-      return analyzeModule(parseModule(`export function icon(name) { return name }`, file))
-    }
-    return null
-  }, async () => {
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
-    assert.deepEqual(hits.map((hit) => hit.value), ['home', 'menu'])
-  })
+test('call matching resolves module bindings and fallbacks', async (t) => {
+  for (const [name, testCase] of callCases) {
+    await t.test(name, async () => {
+      const run = () => runCallCase({ ...testCase, name })
+      if (!testCase.files) {
+        await run()
+        return
+      }
+      await withModuleInfoResolver(
+        async (file) => {
+          const code = testCase.files[file]
+          return code ? analyzeModule(parseModule(code, file)) : null
+        },
+        run,
+      )
+    })
+  }
 })
 
 test('call resolution resolves target modules only for bindings that can reference them', async () => {
-  const code = `
-    function icon() {}
-    icon('home')
-    import unrelated from 'other-pkg'
-    unrelated('search')
-  `
-  const ast = parseModule(code, '/w/local.js')
+  const ast = parseModule(`function icon() {}\nicon('home')\nimport unrelated from 'other-pkg'\nunrelated('search')`, '/w/local.js')
   const calls = []
   const resolver = async (specifier) => {
     calls.push(specifier)
     if (specifier === 'other-pkg') return '/repo/node_modules/other-pkg/index.js'
-    if (specifier === 'material-symbols-baseline') {
-      return '/repo/node_modules/material-symbols-baseline/index.js'
-    }
+    if (specifier === 'material-symbols-baseline') return '/repo/node_modules/material-symbols-baseline/index.js'
     return null
   }
   const { s } = createScanBuilder()
@@ -239,201 +219,6 @@ test('call resolution resolves target modules only for bindings that can referen
   assert.deepEqual(calls, ['other-pkg', 'material-symbols-baseline'])
 })
 
-test('external and virtual call targets are definite non-targets without fallback warnings', async () => {
-  const code = `
-    import { icon } from 'external-lib'
-    import { icon as virtualIcon } from 'virtual-mod'
-    icon('home')
-    virtualIcon('search')
-  `
-  const ast = parseModule(code, '/w/ext.js')
-  const resolver = async (specifier) => {
-    if (specifier === 'external-lib') return { id: 'external-lib', external: true }
-    if (specifier === 'virtual-mod') return '\0virtual-mod'
-    if (specifier === 'material-symbols-baseline') {
-      return '/repo/node_modules/material-symbols-baseline/index.js'
-    }
-    return null
-  }
-  const { s } = createScanBuilder()
-  const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-  const hits = await matchCallRules(ast, [rule], 'outlined', {
-    file: '/w/ext.js',
-    info: analyzeModule(ast),
-    resolver,
-  })
-  assert.deepEqual(hits, [])
-})
-
-test('type-only imports and exports are ignored and local declarations shadow imports', async () => {
-  const files = {
-    '/pkg/index.js': `export function icon(name) { return name }`,
-    '/w/type-import.ts': `
-      import type { icon } from 'material-symbols-baseline'
-      export const a = icon('home')
-    `,
-    '/w/type-reexport.ts': `export type { icon } from 'material-symbols-baseline'`,
-    '/w/type-main.ts': `
-      import { icon } from './type-reexport.ts'
-      export const a = icon('home')
-    `,
-    '/w/local-shadow.ts': `
-      import { icon } from 'material-symbols-baseline'
-      const icon = (name: string) => name
-      export const a = icon('home')
-    `,
-    '/w/param-shadow.ts': `
-      import { icon } from 'material-symbols-baseline'
-      export function f(icon: (name: string) => string) { return icon('delete') }
-      export function g() { return icon('search') }
-    `,
-    '/w/catch-shadow.ts': `
-      import { icon } from 'material-symbols-baseline'
-      export function f() {
-        try { throw 1 } catch (icon) { return icon('menu') }
-      }
-    `,
-    '/w/fn-shadow.ts': `
-      import { icon } from 'material-symbols-baseline'
-      export function f() {
-        function icon(name) { return name }
-        return icon('settings')
-      }
-    `,
-  }
-  await withModuleInfoResolver(async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null), async () => {
-    const resolver = async (specifier) => {
-      if (specifier === 'material-symbols-baseline') return '/pkg/index.js'
-      if (specifier === './type-reexport.ts') return '/w/type-reexport.ts'
-      return null
-    }
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const cases = [
-      ['/w/type-import.ts', []],
-      ['/w/type-main.ts', []],
-      ['/w/local-shadow.ts', []],
-      ['/w/param-shadow.ts', ['search']],
-      ['/w/catch-shadow.ts', []],
-      ['/w/fn-shadow.ts', []],
-    ]
-    for (const [file, expected] of cases) {
-      const ast = parseModule(files[file], file)
-      const info = analyzeModule(ast)
-      const hits = await matchCallRules(ast, [rule], 'outlined', { file, info, resolver })
-      assert.deepEqual(hits.map((hit) => hit.value), expected, file)
-    }
-  })
-})
-
-test('loop bindings shadow imported calls only inside the loop', async () => {
-  const file = '/w/loops.jsx'
-  const ast = parseModule(`
-    import { icon } from 'material-symbols-baseline'
-    const props = { id: 'menu' }
-    function render(items) {
-      icon('home')
-      for (const icon of items) icon('delete')
-      for (let icon in items) console.log(icon)
-      for (let icon = 0; icon < items.length; icon++) console.log(icon)
-      for (const props of items) renderItem(<Icon {...props} />)
-      icon('search')
-      return <Icon {...props} />
-    }
-    function withVar(items) {
-      for (var icon of items) console.log(icon)
-      icon('settings')
-    }
-  `, file)
-  const { s } = createScanBuilder()
-  const context = { file, info: analyzeModule(ast) }
-  const calls = await matchCallRules(ast, [s.call('material-symbols-baseline', 'icon').arg(0)], 'outlined', context)
-  assert.deepEqual(calls.map((hit) => hit.value), ['home', 'search'])
-})
-
-test('CJS target modules resolve as a hit without ESM export syntax', async () => {
-  const files = {
-    '/pkg/index.js': `exports.icon = function (name) { return name }`,
-    '/w/main.js': `import { icon } from 'material-symbols-baseline'\nexport const a = icon('home')`,
-  }
-  await withModuleInfoResolver(async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null), async () => {
-    const resolver = async (specifier) => (specifier === 'material-symbols-baseline' ? '/pkg/index.js' : null)
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const ast = parseModule(files['/w/main.js'], '/w/main.js')
-    const info = analyzeModule(ast)
-    const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
-    assert.deepEqual(hits.map((hit) => [hit.value, hit.resolution?.state ?? 'hit']), [['home', 'hit']])
-  })
-})
-
-test('decorators parse and decorated modules still match icon calls', async () => {
-  const files = {
-    '/pkg/index.js': `export function icon(name) { return name }`,
-    '/w/dec.ts': `
-      import { icon } from 'material-symbols-baseline'
-      function dec(t) { return t }
-      @dec
-      class El {}
-      export const a = icon('home')
-      export { El }
-    `,
-  }
-  await withModuleInfoResolver(async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null), async () => {
-    const resolver = async (specifier) => (specifier === 'material-symbols-baseline' ? '/pkg/index.js' : null)
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const ast = parseModule(files['/w/dec.ts'], '/w/dec.ts')
-    const info = analyzeModule(ast)
-    const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/dec.ts', info, resolver })
-    assert.deepEqual(hits.map((hit) => hit.value), ['home'])
-  })
-})
-
-test('CJS target inside a nested namespace call resolves as a hit', async () => {
-  const files = {
-    '/pkg/index.cjs': `exports.icon = function (name) { return name }`,
-    '/w/main.js': `import * as ns from 'material-symbols-baseline'\nexport const a = ns.icon('home')`,
-  }
-  await withModuleInfoResolver(async (file) => (files[file] ? analyzeModule(parseModule(files[file], file)) : null), async () => {
-    const resolver = async (specifier) => (specifier === 'material-symbols-baseline' ? '/pkg/index.cjs' : null)
-    const { s } = createScanBuilder()
-    const rule = s.call('material-symbols-baseline', 'icon').arg(0)
-    const ast = parseModule(files['/w/main.js'], '/w/main.js')
-    const info = analyzeModule(ast)
-    const hits = await matchCallRules(ast, [rule], 'outlined', { file: '/w/main.js', info, resolver })
-    assert.deepEqual(hits.map((hit) => hit.value), ['home'])
-  })
-})
-
-test('call aliases evaluate in their defining lexical scope', async () => {
-  const files = {
-    '/pkg/index.js': `export function icon(name) { return name }`,
-    '/w/alias.ts': `
-      import { icon } from 'material-symbols-baseline'
-      const topIcon = icon
-      export function render(icon: string) { return topIcon('home') }
-      export function other() {
-        const icon = (name: string) => name
-        return topIcon('search') + icon('menu')
-      }
-    `,
-  }
-  const resolver = async (specifier) => {
-    if (specifier === 'material-symbols-baseline') return '/pkg/index.js'
-    return null
-  }
-  const { s } = createScanBuilder()
-  const callRule = s.call('material-symbols-baseline', 'icon').arg(0)
-  const aliasAst = parseModule(files['/w/alias.ts'], '/w/alias.ts')
-  const aliasHits = await matchCallRules(aliasAst, [callRule], 'outlined', {
-    file: '/w/alias.ts',
-    info: analyzeModule(aliasAst),
-    resolver,
-  })
-  assert.deepEqual(aliasHits.map((hit) => hit.value), ['home', 'search'])
-})
-
 test('node_modules pruning respects scoped packages and follows wrapper re-exports', async () => {
   const dir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'msb-node-modules-'))
   try {
@@ -443,10 +228,7 @@ test('node_modules pruning respects scoped packages and follows wrapper re-expor
     await mkdir(targetDir, { recursive: true })
     await mkdir(wrapperDir, { recursive: true })
     await mkdir(unrelatedDir, { recursive: true })
-    await writeFile(
-      path.join(unrelatedDir, 'package.json'),
-      JSON.stringify({ name: '@myorg/unrelated-pkg', version: '1.0.0' }),
-    )
+    await writeFile(path.join(unrelatedDir, 'package.json'), JSON.stringify({ name: '@myorg/unrelated-pkg', version: '1.0.0' }))
     const targetFile = path.join(targetDir, 'index.js')
     const wrapperFile = path.join(wrapperDir, 'index.js')
     const unrelatedFile = path.join(unrelatedDir, 'index.js')
@@ -470,12 +252,7 @@ test('node_modules pruning respects scoped packages and follows wrapper re-expor
       }
       const { s } = createScanBuilder()
       const rule = s.call('@myorg/target-pkg', 'icon').arg(0)
-      const mainCode = `
-        import { icon } from '@company/design-system'
-        import { x as unrelated } from '@myorg/unrelated-pkg'
-        export const a = icon('home')
-        export const b = unrelated()
-      `
+      const mainCode = `import { icon } from '@company/design-system'\nimport { x as unrelated } from '@myorg/unrelated-pkg'\nexport const a = icon('home')\nexport const b = unrelated()`
       const mainFile = path.join(dir, 'src', 'main.js')
       const ast = parseModule(mainCode, mainFile)
       const hits = await matchCallRules(ast, [rule], 'outlined', {

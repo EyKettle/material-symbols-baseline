@@ -160,6 +160,39 @@ function variantNotInUseMessage(variant) {
   return `variant "${variant}" is not in use (no package CSS import and not listed in the "variants" option); no font is emitted for it. Import "material-symbols-baseline/${variant}.css" or add it to "variants".`
 }
 
+function stripSsrFontFaces(code) {
+  const refIds = new Set()
+  if (!/@font-face/i.test(code) || !/material\s+symbols\s+baseline/i.test(code)) {
+    return { code: null, refIds }
+  }
+  let root
+  try {
+    root = parseCss(code)
+  } catch {
+    return { code: null, refIds }
+  }
+  let changed = false
+  root.walkAtRules(/^font-face$/i, (atRule) => {
+    let variant = null
+    atRule.walkDecls(/^font-family$/i, (decl) => {
+      if (variant === null) variant = VARIANT_BY_FAMILY.get(fontFamilyName(decl.value)) ?? null
+    })
+    if (!variant) return
+    atRule.walkDecls(/^src$/i, (decl) => {
+      const parsed = valueParser(decl.value)
+      parsed.walk((node) => {
+        if (node.type !== 'function' || node.value.toLowerCase() !== 'url') return
+        const raw = node.nodes.map((child) => child.value).join('').trim()
+        const assetMatch = raw.match(VITE_ASSET_RE)
+        if (assetMatch) refIds.add(assetMatch[1])
+      })
+    })
+    atRule.remove()
+    changed = true
+  })
+  return { code: changed ? root.toString() : null, refIds }
+}
+
 export default function fontReducer(userOptions) {
   const options = normalizeOptions(userOptions)
   const metricsIdentity = metricsPlan(options.metrics).identity
@@ -860,11 +893,13 @@ export default function fontReducer(userOptions) {
     },
   }
 
+  const ssrModuleRefs = new Map()
+
   const cssPlugin = {
     name: 'material-symbols-baseline:font-reducer-css',
 
     applyToEnvironment(environment) {
-      return environment.name === 'client'
+      return environment.name === 'client' || environment.name === 'ssr'
     },
 
     shouldTransformCachedModule(options) {
@@ -876,6 +911,14 @@ export default function fontReducer(userOptions) {
       if (config === null) return null
       if (!CSS_REQUEST_RE.test(rawId)) return null
       if (COMMONJS_PROXY_RE.test(rawId) || SPECIAL_QUERY_RE.test(rawId)) return null
+      if (this.environment?.name === 'ssr') {
+        const ssrResult = stripSsrFontFaces(code)
+        if (config.command === 'build') {
+          if (ssrResult.refIds.size === 0) ssrModuleRefs.delete(rawId)
+          else ssrModuleRefs.set(rawId, ssrResult.refIds)
+        }
+        return ssrResult.code === null ? null : { code: ssrResult.code, map: null }
+      }
       const result = rewriteFontFaces(code, { config, metricsIdentity })
       if (config.command === 'build') {
         if (!result || result.variants.size === 0) {
@@ -890,6 +933,33 @@ export default function fontReducer(userOptions) {
       }
       if (!result || result.code === null) return null
       return { code: result.code, map: null }
+    },
+
+    generateBundle: {
+      order: 'post',
+      handler(_outputOptions, bundle) {
+        if (this.environment?.name !== 'ssr') return
+        const currentIds = new Set(this.getModuleIds())
+        for (const id of [...ssrModuleRefs.keys()]) {
+          if (!currentIds.has(id)) ssrModuleRefs.delete(id)
+        }
+        const refIds = new Set()
+        for (const id of currentIds) {
+          const refs = ssrModuleRefs.get(id)
+          if (refs) {
+            for (const refId of refs) refIds.add(refId)
+          }
+        }
+        for (const refId of refIds) {
+          let fileName
+          try {
+            fileName = this.getFileName(refId)
+          } catch {
+            continue
+          }
+          if (fileName && bundle[fileName]) delete bundle[fileName]
+        }
+      },
     },
   }
 

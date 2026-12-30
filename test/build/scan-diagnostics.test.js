@@ -8,8 +8,10 @@ import {
   makeProject,
   createViteConfig,
   onCleanup,
-  waitFor,
   createTestLogger,
+  drainTasks,
+  waitForImmediate,
+  waitForTimers,
 } from '../helpers.js'
 
 test('unknown icon literals are diagnosed without any in-use variant', async (t) => {
@@ -104,6 +106,7 @@ export const b = icon('home')
     },
   })
   const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const server = await createServer(
     createViteConfig(dir, {
       logger,
@@ -119,17 +122,19 @@ export const b = icon('home')
   )
   onCleanup(t, () => server.close())
   await server.listen()
-  await waitFor(() => warnings.some((line) => line.includes('"bad_jsx"')))
+  await waitForTimers(t, () => warnings.some((line) => line.includes('"bad_jsx"')))
   assert.ok(!warnings.some((line) => line.includes('is not in use')))
   assert.ok(!infos.some((line) => line.includes('icon(s)')))
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  t.mock.timers.tick(600)
+  await drainTasks()
   assert.equal(warnings.filter((line) => line.includes('"bad_jsx"')).length, 1)
   const address = server.httpServer.address()
   const response = await fetch(`http://${address.address}:${address.port}/src/main.jsx`)
   assert.equal(response.status, 200)
   await response.text()
-  await waitFor(() => warnings.some((line) => line.includes('"bad_one"')))
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await waitForTimers(t, () => warnings.some((line) => line.includes('"bad_one"')))
+  t.mock.timers.tick(600)
+  await drainTasks()
   assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 1)
   assert.equal(warnings.filter((line) => line.includes('"bad_jsx"')).length, 1)
   assert.ok(!warnings.some((line) => line.includes('is not in use')))
@@ -151,14 +156,16 @@ export function Lazy() { return <Icon id="settings" variant="sharp" /> }
     },
   })
   const { logger, warnings } = createTestLogger({ warn: true, warnOnce: true })
+  const cssWaiters = []
   const slowCss = {
     name: 'slow-css',
     enforce: 'pre',
     async transform(_code, id) {
-      if (id.includes('.css')) await new Promise((resolve) => setTimeout(resolve, 400))
+      if (id.includes('.css')) await new Promise((resolve) => cssWaiters.push(resolve))
       return null
     },
   }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const server = await createServer(
     createViteConfig(dir, {
       logger,
@@ -178,12 +185,23 @@ export function Lazy() { return <Icon id="settings" variant="sharp" /> }
   const address = server.httpServer.address()
   const base = `http://${address.address}:${address.port}`
   await fetch(`${base}/src/main.jsx`).then((r) => r.text())
-  await new Promise((resolve) => setTimeout(resolve, 600))
+  t.mock.timers.tick(600)
+  await drainTasks()
   assert.equal(warnings.length, 0)
   await fetch(`${base}/src/lazy.jsx`).then((r) => r.text())
-  await fetch(`${base}/src/outlined.css`).then((r) => r.text())
-  await fetch(`${base}/src/sharp.css`).then((r) => r.text())
-  await new Promise((resolve) => setTimeout(resolve, 700))
+  const outlined = fetch(`${base}/src/outlined.css`)
+  const sharp = fetch(`${base}/src/sharp.css`)
+  await waitForImmediate(() => cssWaiters.length >= 2)
+  t.mock.timers.tick(300)
+  await drainTasks()
+  assert.equal(warnings.length, 0)
+  for (const resolve of cssWaiters.splice(0)) resolve()
+  const [outlinedResponse, sharpResponse] = await Promise.all([outlined, sharp])
+  assert.equal(outlinedResponse.status, 200)
+  assert.equal(sharpResponse.status, 200)
+  await Promise.all([outlinedResponse.text(), sharpResponse.text()])
+  t.mock.timers.tick(700)
+  await drainTasks()
   assert.equal(warnings.length, 0)
 })
 
@@ -204,10 +222,12 @@ export const a = icon('bad_one')
     }),
   )
   onCleanup(t, () => server.close())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const result = await server.transformRequest('/src/main.jsx')
   assert.ok(result)
   await server.close()
-  await new Promise((resolve) => setTimeout(resolve, 450))
+  t.mock.timers.tick(450)
+  await drainTasks()
   assert.deepEqual(warnings, [])
 })
 

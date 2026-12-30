@@ -11,7 +11,7 @@ import {
   onCleanup,
   repoRoot,
   listDist,
-  waitFor,
+  drainTasks,
   createTestLogger,
   createFakeServer,
 } from '../helpers.js'
@@ -166,6 +166,7 @@ export const a = icon('home')
 })
 
 test('probe hits replace cache-busted keys and diagnose same-location icon changes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const dir = await makeProject(t)
   const file = path.join(dir, 'src', 'main.jsx')
   const { logger, warnings } = createTestLogger({ warn: true })
@@ -182,18 +183,29 @@ test('probe hits replace cache-busted keys and diagnose same-location icon chang
   )
   const code = (name) => `import { icon } from 'material-symbols-baseline'\nexport const a = icon('${name}')\n`
   await driver.transform(code('bad_one'), `${file}?v=1`)
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await drainTasks()
+  assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 0)
+  t.mock.timers.tick(299)
+  await drainTasks()
+  assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 0)
+  t.mock.timers.tick(1)
+  await drainTasks()
   assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 1)
   await driver.transform(code('bad_one'), `${file}?t=1234567890123`)
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await drainTasks()
+  t.mock.timers.tick(300)
+  await drainTasks()
   assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 1)
   await driver.transform(code('bad_two'), `${file}?v=2`)
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await drainTasks()
+  t.mock.timers.tick(300)
+  await drainTasks()
   assert.equal(warnings.filter((line) => line.includes('"bad_one"')).length, 1)
   assert.equal(warnings.filter((line) => line.includes('"bad_two"')).length, 1)
 })
 
 test('concurrent SFC sub-request probes keep independent hits and parent changes invalidate them', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const dir = await makeProject(t, {
     files: {
       'src/App.vue': `<template><div /></template>\n`,
@@ -225,8 +237,12 @@ test('concurrent SFC sub-request probes keep independent hits and parent changes
   )
   release()
   await Promise.all([script, setup])
-  await waitFor(() => warnings.some((line) => line.includes('"bad_script"')))
-  await waitFor(() => warnings.some((line) => line.includes('"bad_setup"')))
+  await drainTasks()
+  assert.equal(warnings.length, 0)
+  t.mock.timers.tick(300)
+  await drainTasks()
+  assert.ok(warnings.some((line) => line.includes('"bad_script"')))
+  assert.ok(warnings.some((line) => line.includes('"bad_setup"')))
   assert.equal(warnings.filter((line) => line.includes('"bad_script"')).length, 1)
   assert.equal(warnings.filter((line) => line.includes('"bad_setup"')).length, 1)
   gate = new Promise((resolve) => { release = resolve })
@@ -238,6 +254,8 @@ test('concurrent SFC sub-request probes keep independent hits and parent changes
   handlers.change(file)
   release()
   await afterChange
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await drainTasks()
+  t.mock.timers.tick(300)
+  await drainTasks()
   assert.ok(!warnings.some((line) => line.includes('"bad_after_change"')))
 })

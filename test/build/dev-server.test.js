@@ -12,6 +12,8 @@ import {
   repoRootFsUrl,
   dirLinkType,
   createTestLogger,
+  waitForTimers,
+  drainTasks,
 } from '../helpers.js'
 
 test('dev server serves the full font and rewrites the CSS entry', async (t) => {
@@ -48,8 +50,10 @@ export const a = 1
 
 test('dev cold start maps the optimized dep back to its source entry without fallback warnings', async (t) => {
   const dir = await makeProject(t)
+  const { logger, warnings } = createTestLogger({ warn: true, warnOnce: true })
   const server = await createServer(
     createViteConfig(dir, {
+      logger,
       server: { host: '127.0.0.1', port: 0, middlewareMode: false },
       plugins: [fontReducer({ root: 'src', logLevel: 'warn' })],
     }),
@@ -68,29 +72,26 @@ test('dev cold start maps the optimized dep back to its source entry without fal
 globalThis.x = icon('home')
 `,
   )
-  const { logger, warnings } = createTestLogger({ warn: true, warnOnce: true })
-  server.config.logger = logger
   await server.listen()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const address = server.httpServer.address()
   const base = `http://${address.address}:${address.port}`
   const response = await fetch(`${base}/src/main.jsx`)
   assert.equal(response.status, 200)
   await response.text()
   let metadata = null
-  for (let i = 0; i < 50; i += 1) {
+  await waitForTimers(t, () => {
     const optimizer = server.environments.client.depsOptimizer
-    const deps = [
-      ...Object.values(optimizer?.metadata?.optimized ?? {}),
-      ...Object.values(optimizer?.metadata?.discovered ?? {}),
-    ]
+    const deps = Object.values(optimizer?.metadata?.optimized ?? {})
     if (deps.some((dep) => dep?.id === 'material-symbols-baseline')) {
       metadata = deps
-      break
+      return true
     }
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
+    return false
+  })
   assert.ok(metadata, 'dep optimizer metadata was not populated')
-  await new Promise((resolve) => setTimeout(resolve, 500))
+  t.mock.timers.tick(300)
+  await drainTasks()
   assert.equal(
     warnings.filter((line) => line.includes('could not resolve call target')).length,
     0,

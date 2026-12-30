@@ -191,6 +191,27 @@ export async function waitFor(predicate, timeout = 5000) {
   }
 }
 
+export async function waitForImmediate(predicate, timeout = 5000) {
+  const start = Date.now()
+  while (!predicate()) {
+    if (Date.now() - start > timeout) throw new Error('timed out waiting for condition')
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+}
+
+export async function drainTasks() {
+  await new Promise((resolve) => setImmediate(resolve))
+}
+
+export async function waitForTimers(t, predicate, { step = 100, timeout = 5000 } = {}) {
+  const start = Date.now()
+  while (!predicate()) {
+    if (Date.now() - start > timeout) throw new Error('timed out waiting for condition')
+    t.mock.timers.tick(step)
+    await drainTasks()
+  }
+}
+
 export function createTestLogger({ warn = false, info = false, warnOnce = false, infoOnce = false } = {}) {
   const warnings = []
   const infos = []

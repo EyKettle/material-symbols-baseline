@@ -5,8 +5,10 @@ import path from 'node:path'
 import {
   makeProject,
   createPluginDriver,
+  onCleanup,
   repoRoot,
   waitFor,
+  drainTasks,
   createTestLogger,
   createFakeServer,
 } from '../helpers.js'
@@ -18,6 +20,7 @@ test('dev watcher invalidates cached module info without scan rules enabled', as
     },
   })
   const { loadModuleInfo, clearModuleInfoCache } = await import('../../src/scanner/resolution.js')
+  onCleanup(t, () => clearModuleInfoCache())
   const target = path.join(dir, 'src', 'target.js')
   clearModuleInfoCache()
   const first = await loadModuleInfo(target)
@@ -29,13 +32,13 @@ test('dev watcher invalidates cached module info without scan rules enabled', as
   assert.equal(typeof handlers.unlink, 'function')
   await writeFile(target, `export const w = 2\n`)
   handlers.unlink(target)
-  await new Promise((resolve) => setTimeout(resolve, 20))
   const second = await loadModuleInfo(target)
   assert.ok(second.exports.has('w'))
   assert.ok(!second.exports.has('v'))
 })
 
 test('async config scan results are discarded after the file is unlinked', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const dir = await makeProject(t, {
     files: {
       'src/main.jsx': `import { icon } from 'material-symbols-baseline'
@@ -71,7 +74,9 @@ export const a = icon('bad_one')
   await rm(file)
   handlers.unlink(file)
   releaseResolve()
-  await new Promise((resolve) => setTimeout(resolve, 450))
+  await drainTasks()
+  t.mock.timers.tick(300)
+  await drainTasks()
   assert.ok(!warnings.some((line) => line.includes('bad_one')))
 })
 
@@ -121,7 +126,7 @@ export const a = <Icon {...p} />
   warnings.length = 0
   await rm(props)
   handlers.unlink(props)
-  await new Promise((resolve) => setTimeout(resolve, 400))
+  await drainTasks()
   assert.ok(!warnings.some((line) => line.includes('"bad_two"')))
 })
 
@@ -162,7 +167,7 @@ test('initial dev scan skips files removed by the watcher and continues with the
   handlers.unlink(removed)
   release()
   await waitFor(() => warnings.some((line) => line.includes('"bad_c"')))
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  await drainTasks()
   assert.ok(!warnings.some((line) => line.includes('ENOENT')))
   assert.ok(!warnings.some((line) => line.includes('failed to scan configured files')))
   assert.ok(!warnings.some((line) => line.includes('"bad_b"')))

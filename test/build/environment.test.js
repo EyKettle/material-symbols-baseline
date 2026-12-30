@@ -11,6 +11,7 @@ import {
   repoRoot,
   listDist,
   createTestLogger,
+  referenceSubset,
 } from '../helpers.js'
 
 test('plugin does not scan its own package files', async (t) => {
@@ -60,9 +61,10 @@ export const b = icon('search')
       plugins: [fontReducer({ root: 'src', logLevel: 'warn' })],
     }),
   )
-  const clientWoff = Object.keys(await listDist(dir)).filter((name) => name.endsWith('.woff2'))
+  const clientFiles = await listDist(dir)
+  const clientWoff = Object.keys(clientFiles).filter((name) => name.endsWith('.woff2'))
   assert.equal(clientWoff.length, 1)
-  assert.ok((await listDist(dir))[clientWoff[0]].byteLength > 844)
+  assert.deepEqual(clientFiles[clientWoff[0]], await referenceSubset('outlined', ['home']))
   await build(
     createViteConfig(dir, {
       logger,

@@ -9,6 +9,7 @@ import {
   createViteConfig,
   listDist,
   createTestLogger,
+  referenceSubset,
 } from '../helpers.js'
 
 test('HTML style blocks and SFC style and script queries are rewritten and scanned', async (t) => {
@@ -51,8 +52,8 @@ export const a = script
   const outlined = woff.find((name) => name.startsWith('material-symbols-outlined-'))
   const rounded = woff.find((name) => name.startsWith('material-symbols-rounded-'))
   assert.ok(outlined && rounded)
-  assert.ok(files[outlined].byteLength > 844 && files[outlined].byteLength < 10000)
-  assert.ok(files[rounded].byteLength > 0 && files[rounded].byteLength < 2000)
+  assert.deepEqual(files[outlined], await referenceSubset('outlined', ['home']))
+  assert.deepEqual(files[rounded], await referenceSubset('rounded', []))
   const html = await readFile(path.join(dir, 'dist', 'index.html'), 'utf8')
   assert.match(html, new RegExp(`/assets/${rounded}`))
   assert.equal(warnings.length, 0)

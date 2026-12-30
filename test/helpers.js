@@ -3,12 +3,44 @@ import { mkdtemp, mkdir, writeFile, readdir, readFile, symlink, rm } from 'node:
 import os from 'node:os'
 import path from 'node:path'
 import fontReducer from '../src/index.js'
+import { normalizeMetricsOption } from '../src/metrics.js'
+import { subsetFont } from '../src/subset.js'
 
 export const repoRoot = realpathSync.native(path.resolve(import.meta.dirname, '..'))
 export const tmpRoot = realpathSync.native(os.tmpdir())
 export const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir'
 const repoRootPosix = repoRoot.replace(/\\/g, '/')
 export const repoRootFsUrl = repoRootPosix.startsWith('/') ? `/@fs${repoRootPosix}` : `/@fs/${repoRootPosix}`
+
+const referenceSubsetCache = new Map()
+const referenceAssetCache = new Map()
+
+async function loadReferenceAsset(variant, kind) {
+  const key = `${variant}:${kind}`
+  let pending = referenceAssetCache.get(key)
+  if (!pending) {
+    const fileName = kind === 'font' ? `material-symbols-${variant}.woff2` : `icon-data-${variant}.json`
+    pending = readFile(path.join(repoRoot, 'assets', fileName), kind === 'data' ? 'utf8' : undefined)
+    referenceAssetCache.set(key, pending)
+  }
+  return pending
+}
+
+export async function referenceSubset(variant, names, metrics) {
+  const normalizedMetrics = normalizeMetricsOption(metrics)
+  const normalizedNames = [...new Set(names)].sort()
+  const key = `${variant}:${JSON.stringify(normalizedMetrics)}:${normalizedNames.join(',')}`
+  let pending = referenceSubsetCache.get(key)
+  if (!pending) {
+    pending = (async () => {
+      const fontBytes = await loadReferenceAsset(variant, 'font')
+      const iconData = JSON.parse(await loadReferenceAsset(variant, 'data'))
+      return subsetFont(fontBytes, iconData, normalizedNames, normalizedMetrics)
+    })()
+    referenceSubsetCache.set(key, pending)
+  }
+  return pending
+}
 
 const fixturePackageJson = JSON.stringify({ name: 'fixture', private: true, type: 'module' })
 const fixtureHtml =

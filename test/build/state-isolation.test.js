@@ -14,24 +14,19 @@ import {
   drainTasks,
   createTestLogger,
   createFakeServer,
+  referenceSubset,
 } from '../helpers.js'
 
+const variantFiles = {
+  'src/outlined.css': `@import "material-symbols-baseline/outlined.css";\n`,
+  'src/sharp.css': `@import "material-symbols-baseline/sharp.css";\n`,
+  'src/extra.jsx': `import './sharp.css'\nexport function Extra() { return <Icon id="settings" variant="sharp" /> }\n`,
+  'src/main.jsx': `import './outlined.css'\nimport './extra.jsx'\nimport { icon } from 'material-symbols-baseline'\nexport const a = icon('home')\n`,
+}
+const outlinedOnlyMain = `import './outlined.css'\nimport { icon } from 'material-symbols-baseline'\nexport const a = icon('home')\n`
+
 test('watch rebuild drops removed modules, files and variants', async (t) => {
-  const dir = await makeProject(t, {
-    react: true,
-    files: {
-      'src/outlined.css': `@import "material-symbols-baseline/outlined.css";\n`,
-      'src/sharp.css': `@import "material-symbols-baseline/sharp.css";\n`,
-      'src/extra.jsx': `import './sharp.css'
-export function Extra() { return <Icon id="settings" variant="sharp" /> }
-`,
-      'src/main.jsx': `import './outlined.css'
-import './extra.jsx'
-import { icon } from 'material-symbols-baseline'
-export const a = icon('home')
-`,
-    },
-  })
+  const dir = await makeProject(t, { react: true, files: variantFiles })
   const main = path.join(dir, 'src', 'main.jsx')
   const extra = path.join(dir, 'src', 'extra.jsx')
   const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
@@ -77,15 +72,14 @@ export const a = icon('home')
   const firstFiles = await listDist(dir)
   const firstWoff = Object.keys(firstFiles).filter((name) => name.endsWith('.woff2'))
   assert.equal(firstWoff.length, 2)
+  const firstOutlined = firstWoff.find((name) => name.startsWith('material-symbols-outlined-'))
+  const firstSharp = firstWoff.find((name) => name.startsWith('material-symbols-sharp-'))
+  assert.ok(firstOutlined && firstSharp)
+  assert.deepEqual(firstFiles[firstOutlined], await referenceSubset('outlined', ['home']))
+  assert.deepEqual(firstFiles[firstSharp], await referenceSubset('sharp', ['settings']))
   const infoStart = infos.length
   const beforeChange = endCount
-  await writeFile(
-    main,
-    `import './outlined.css'
-import { icon } from 'material-symbols-baseline'
-export const a = icon('home')
-`,
-  )
+  await writeFile(main, outlinedOnlyMain)
   await rm(extra)
   await rm(path.join(dir, 'src', 'sharp.css'))
   let seenEnd = beforeChange
@@ -103,9 +97,7 @@ export const a = icon('home')
     const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
     if (woff.length === 1 && woff[0].includes('outlined')) {
       converged = true
-      for (const [name, bytes] of Object.entries(files)) {
-        assert.ok(bytes.byteLength < 100000, `${name} is unexpectedly large`)
-      }
+      assert.deepEqual(files[woff[0]], await referenceSubset('outlined', ['home']))
       break
     }
   }
@@ -115,21 +107,7 @@ export const a = icon('home')
 })
 
 test('reusing the plugin array across builds isolates each round', async (t) => {
-  const dir = await makeProject(t, {
-    react: true,
-    files: {
-      'src/outlined.css': `@import "material-symbols-baseline/outlined.css";\n`,
-      'src/sharp.css': `@import "material-symbols-baseline/sharp.css";\n`,
-      'src/extra.jsx': `import './sharp.css'
-export function Extra() { return <Icon id="settings" variant="sharp" /> }
-`,
-      'src/main.jsx': `import './outlined.css'
-import './extra.jsx'
-import { icon } from 'material-symbols-baseline'
-export const a = icon('home')
-`,
-    },
-  })
+  const dir = await makeProject(t, { react: true, files: variantFiles })
   const main = path.join(dir, 'src', 'main.jsx')
   const extra = path.join(dir, 'src', 'extra.jsx')
   const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
@@ -140,17 +118,17 @@ export const a = icon('home')
   })
   const config = createViteConfig(dir, { logger, plugins })
   await build(config)
-  const firstWoff = Object.keys(await listDist(dir)).filter((name) => name.endsWith('.woff2'))
+  const firstFiles = await listDist(dir)
+  const firstWoff = Object.keys(firstFiles).filter((name) => name.endsWith('.woff2'))
   assert.equal(firstWoff.length, 2)
+  const firstOutlined = firstWoff.find((name) => name.startsWith('material-symbols-outlined-'))
+  const firstSharp = firstWoff.find((name) => name.startsWith('material-symbols-sharp-'))
+  assert.ok(firstOutlined && firstSharp)
+  assert.deepEqual(firstFiles[firstOutlined], await referenceSubset('outlined', ['home']))
+  assert.deepEqual(firstFiles[firstSharp], await referenceSubset('sharp', ['settings']))
   warnings.length = 0
   infos.length = 0
-  await writeFile(
-    main,
-    `import './outlined.css'
-import { icon } from 'material-symbols-baseline'
-export const a = icon('home')
-`,
-  )
+  await writeFile(main, outlinedOnlyMain)
   await rm(extra)
   await rm(path.join(dir, 'src', 'sharp.css'))
   await build(config)
@@ -158,9 +136,7 @@ export const a = icon('home')
   const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
   assert.equal(woff.length, 1)
   assert.ok(woff[0].includes('outlined'))
-  for (const [name, bytes] of Object.entries(files)) {
-    assert.ok(bytes.byteLength < 100000, `${name} is unexpectedly large`)
-  }
+  assert.deepEqual(files[woff[0]], await referenceSubset('outlined', ['home']))
   assert.ok(!infos.some((line) => line.includes('variant "sharp"')))
   assert.equal(warnings.length, 0)
 })

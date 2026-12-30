@@ -9,9 +9,10 @@ import {
   listDist,
   readOutputTree,
   createTestLogger,
+  referenceSubset,
 } from '../helpers.js'
 
-test('build subsets imported variants and warns on unused variants', async (t) => {
+test('build subsets imported variants and rewrites the CSS font URL', async (t) => {
   const dir = await makeProject(t, {
     react: true,
     files: {
@@ -34,11 +35,10 @@ export function App() { return <div>hello</div> }
   const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
   assert.equal(woff.length, 1)
   assert.match(woff[0], /^material-symbols-outlined-.*\.woff2$/)
-  assert.ok(files[woff[0]].byteLength > 844)
+  assert.deepEqual(files[woff[0]], await referenceSubset('outlined', ['home', 'search']))
   const css = Object.entries(files).find(([name]) => name.endsWith('.css'))
   assert.ok(css)
-  const cssText = css[1].toString('utf8')
-  assert.match(cssText, new RegExp(`/assets/${woff[0]}`))
+  assert.match(css[1].toString('utf8'), new RegExp(`/assets/${woff[0]}`))
   assert.equal(warnings.length, 0)
   assert.ok(infos.some((line) => line.includes('variant "outlined": 2 icon(s)')))
 })
@@ -62,9 +62,7 @@ export function App() { return <div>hello</div> }
   const files = await listDist(dir)
   const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
   assert.equal(woff.length, 1)
-  const bytes = files[woff[0]]
-  assert.equal(bytes.subarray(0, 4).toString('ascii'), 'wOF2')
-  assert.ok(bytes.byteLength > 0 && bytes.byteLength < 2000)
+  assert.deepEqual(files[woff[0]], await referenceSubset('outlined', []))
 })
 
 test('variants option emits stable-name fonts and scan rules count icons', async (t) => {
@@ -103,36 +101,9 @@ export function App() {
   assert.ok(Object.hasOwn(files, 'material-symbols-sharp.woff2'))
   const outlined = Object.keys(files).find((name) => /^material-symbols-outlined-.*\.woff2$/.test(name))
   assert.ok(outlined)
-  assert.ok(files[outlined].byteLength > 844)
-  assert.ok(files['material-symbols-sharp.woff2'].byteLength > 844)
+  assert.deepEqual(files[outlined], await referenceSubset('outlined', ['menu']))
+  assert.deepEqual(files['material-symbols-sharp.woff2'], await referenceSubset('sharp', ['settings']))
   assert.equal(warnings.length, 0)
-})
-
-test('build subsets icons when the package CSS is loaded through CSS @import', async (t) => {
-  const dir = await makeProject(t, {
-    files: {
-      'src/main.jsx': `import './style.css'
-import { icon } from 'material-symbols-baseline'
-export const a = icon('home')
-`,
-      'src/style.css': `@import 'material-symbols-baseline/outlined.css';\n.x{color:red}\n`,
-    },
-  })
-  const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
-  await build(
-    createViteConfig(dir, {
-      logger,
-      plugins: [fontReducer({ root: 'src', logLevel: 'info' })],
-    }),
-  )
-  const files = await listDist(dir)
-  const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
-  assert.equal(woff.length, 1)
-  assert.ok(files[woff[0]].byteLength > 844 && files[woff[0]].byteLength < 10000)
-  const css = Object.entries(files).find(([name]) => name.endsWith('.css'))
-  assert.match(css[1].toString('utf8'), new RegExp(`/assets/${woff[0]}`))
-  assert.equal(warnings.length, 0)
-  assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s)')))
 })
 
 test('nested CSS @import chains, relative imports and style exports subset fonts without the full font', async (t) => {
@@ -163,11 +134,14 @@ test('nested CSS @import chains, relative imports and style exports subset fonts
   const outlined = woff.find((name) => name.startsWith('material-symbols-outlined-'))
   const sharp = woff.find((name) => name.startsWith('material-symbols-sharp-'))
   assert.ok(outlined && sharp)
-  assert.ok(files[outlined].byteLength > 844 && files[outlined].byteLength < 10000)
-  assert.ok(files[sharp].byteLength > 0 && files[sharp].byteLength < 2000)
-  for (const [name, bytes] of Object.entries(files)) {
-    assert.ok(bytes.byteLength < 100000, `${name} is unexpectedly large`)
-  }
+  assert.deepEqual(files[outlined], await referenceSubset('outlined', ['home']))
+  assert.deepEqual(files[sharp], await referenceSubset('sharp', []))
+  const cssText = Object.entries(files)
+    .filter(([name]) => name.endsWith('.css'))
+    .map(([, bytes]) => bytes.toString('utf8'))
+    .join('\n')
+  assert.ok(cssText.includes(`/assets/${outlined}`))
+  assert.ok(cssText.includes(`/assets/${sharp}`))
   assert.equal(warnings.length, 0)
   assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s)')))
   assert.ok(infos.some((line) => line.includes('variant "sharp": 0 icon(s)')))
@@ -193,7 +167,7 @@ export const a = icon('home')
   const files = await listDist(dir)
   const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
   assert.equal(woff.length, 1)
-  assert.ok(files[woff[0]].byteLength > 844 && files[woff[0]].byteLength < 10000)
+  assert.deepEqual(files[woff[0]], await referenceSubset('outlined', ['home']))
   assert.equal(warnings.length, 0)
   assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s)')))
 })
@@ -217,14 +191,9 @@ export const a = icon('home')
       plugins: [fontReducer({ root: 'src', logLevel: 'warn' })],
     }),
   )
-  const distDir = path.join(dir, 'dist')
-  const files = await readOutputTree(distDir)
+  const files = await readOutputTree(path.join(dir, 'dist'))
   const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
   assert.equal(woff.length, 1)
-  const bytes = files[woff[0]]
-  assert.ok(bytes.byteLength > 844 && bytes.byteLength < 10000)
-  for (const [name, content] of Object.entries(files)) {
-    assert.ok(content.byteLength < 100000, `${name} is unexpectedly large`)
-  }
+  assert.deepEqual(files[woff[0]], await referenceSubset('outlined', ['home']))
   assert.equal(warnings.length, 0)
 })

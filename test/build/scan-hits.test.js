@@ -1,24 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { build } from 'vite'
 import fontReducer from '../../src/index.js'
-import { makeBuildProject, listDist, createTestLogger } from '../helpers.js'
+import {
+  makeProject,
+  createViteConfig,
+  listDist,
+  createTestLogger,
+} from '../helpers.js'
 
-test('build scans icons inside plain scoped selectors and nested @scope scope-start', async () => {
-  const dir = await makeBuildProject()
-  try {
-    await writeFile(path.join(dir, 'src', 'main.jsx'), `import './style.css'\nexport const ready = true\n`)
-    await writeFile(
-      path.join(dir, 'src', 'style.css'),
-      `@import 'material-symbols-baseline/outlined.css';\n@scope (.card) { .title::before { content: "home"; } }\n.card { @scope (& > .item) { &::before { content: "search"; } } }\n`,
-    )
-    const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
-    await build({
-      root: dir,
-      logLevel: 'silent',
-      customLogger: logger,
+test('build scans icons inside plain scoped selectors and nested @scope scope-start', async (t) => {
+  const dir = await makeProject(t, {
+    files: {
+      'src/main.jsx': `import './style.css'\nexport const ready = true\n`,
+      'src/style.css': `@import 'material-symbols-baseline/outlined.css';\n@scope (.card) { .title::before { content: "home"; } }\n.card { @scope (& > .item) { &::before { content: "search"; } } }\n`,
+    },
+  })
+  const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
+  await build(
+    createViteConfig(dir, {
+      logger,
       plugins: [
         fontReducer({
           root: 'src',
@@ -30,31 +32,27 @@ test('build scans icons inside plain scoped selectors and nested @scope scope-st
             ),
         }),
       ],
-    })
-    const files = await listDist(dir)
-    const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
-    assert.equal(woff.length, 1)
-    assert.ok(files[woff[0]].byteLength > 1000)
-    assert.equal(warnings.length, 0)
-    assert.ok(infos.some((line) => line.includes('variant "outlined": 2 icon(s)')))
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+    }),
+  )
+  const files = await listDist(dir)
+  const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
+  assert.equal(woff.length, 1)
+  assert.ok(files[woff[0]].byteLength > 1000)
+  assert.equal(warnings.length, 0)
+  assert.ok(infos.some((line) => line.includes('variant "outlined": 2 icon(s)')))
 })
 
-test('build scans icons inside CSS @scope rules', async () => {
-  const dir = await makeBuildProject()
-  try {
-    await writeFile(path.join(dir, 'src', 'main.jsx'), `import './style.css'\nexport const ready = true\n`)
-    await writeFile(
-      path.join(dir, 'src', 'style.css'),
-      `@import 'material-symbols-baseline/outlined.css';\n.card { @scope (&) { &::before { content: "home"; } } }\n`,
-    )
-    const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
-    await build({
-      root: dir,
-      logLevel: 'silent',
-      customLogger: logger,
+test('build scans icons inside CSS @scope rules', async (t) => {
+  const dir = await makeProject(t, {
+    files: {
+      'src/main.jsx': `import './style.css'\nexport const ready = true\n`,
+      'src/style.css': `@import 'material-symbols-baseline/outlined.css';\n.card { @scope (&) { &::before { content: "home"; } } }\n`,
+    },
+  })
+  const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
+  await build(
+    createViteConfig(dir, {
+      logger,
       plugins: [
         fontReducer({
           root: 'src',
@@ -62,34 +60,30 @@ test('build scans icons inside CSS @scope rules', async () => {
           scan: (s) => s.files('**/*.css', s.css('.card::before').property('content')),
         }),
       ],
-    })
-    const files = await listDist(dir)
-    const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
-    assert.equal(woff.length, 1)
-    assert.ok(files[woff[0]].byteLength > 1000)
-    assert.equal(warnings.length, 0)
-    assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s)')))
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+    }),
+  )
+  const files = await listDist(dir)
+  const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
+  assert.equal(woff.length, 1)
+  assert.ok(files[woff[0]].byteLength > 1000)
+  assert.equal(warnings.length, 0)
+  assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s)')))
 })
 
-test('a call site seen by both config scan and probe counts once as a fallback', async () => {
-  const dir = await makeBuildProject()
-  try {
-    await writeFile(
-      path.join(dir, 'src', 'main.jsx'),
-      `import 'material-symbols-baseline/outlined.css'
+test('a call site seen by both config scan and probe counts once as a fallback', async (t) => {
+  const dir = await makeProject(t, {
+    files: {
+      'src/main.jsx': `import 'material-symbols-baseline/outlined.css'
 import { icon } from 'some-alias'
 export const a = icon('home')
 `,
-    )
-    const { logger, warnings, infos } = createTestLogger({ warn: true, info: true })
-    const missing = path.join(dir, 'src', 'missing-alias.js')
-    await build({
-      root: dir,
-      logLevel: 'silent',
-      customLogger: logger,
+    },
+  })
+  const { logger, warnings, infos } = createTestLogger({ warn: true, info: true })
+  const missing = path.join(dir, 'src', 'missing-alias.js')
+  await build(
+    createViteConfig(dir, {
+      logger,
       plugins: [
         {
           name: 'missing-alias',
@@ -109,29 +103,25 @@ export const a = icon('home')
           scan: (s) => s.files('**/*.jsx', s.call('material-symbols-baseline', 'icon').arg(0)),
         }),
       ],
-    })
-    assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s), 1 fallback count(s)')))
-    assert.equal(warnings.filter((line) => line.includes('could not resolve call target')).length, 1)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+    }),
+  )
+  assert.ok(infos.some((line) => line.includes('variant "outlined": 1 icon(s), 1 fallback count(s)')))
+  assert.equal(warnings.filter((line) => line.includes('could not resolve call target')).length, 1)
 })
 
-test('externalized imports are neither fallbacks nor warnings', async () => {
-  const dir = await makeBuildProject()
-  try {
-    await writeFile(
-      path.join(dir, 'src', 'main.jsx'),
-      `import 'material-symbols-baseline/outlined.css'
+test('externalized imports are neither fallbacks nor warnings', async (t) => {
+  const dir = await makeProject(t, {
+    files: {
+      'src/main.jsx': `import 'material-symbols-baseline/outlined.css'
 import { icon } from 'some-alias'
 export const a = icon('home')
 `,
-    )
-    const { logger, warnings, infos } = createTestLogger({ warn: true, info: true })
-    await build({
-      root: dir,
-      logLevel: 'silent',
-      customLogger: logger,
+    },
+  })
+  const { logger, warnings, infos } = createTestLogger({ warn: true, info: true })
+  await build(
+    createViteConfig(dir, {
+      logger,
       build: { rollupOptions: { external: ['some-alias'] } },
       plugins: [
         fontReducer({
@@ -140,32 +130,29 @@ export const a = icon('home')
           scan: (s) => s.files('**/*.jsx', s.call('material-symbols-baseline', 'icon').arg(0)),
         }),
       ],
-    })
-    assert.ok(infos.some((line) => line.includes('variant "outlined": 0 icon(s), 0 fallback count(s)')))
-    assert.equal(warnings.filter((line) => line.includes('could not resolve call target')).length, 0)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+    }),
+  )
+  assert.ok(infos.some((line) => line.includes('variant "outlined": 0 icon(s), 0 fallback count(s)')))
+  assert.equal(warnings.filter((line) => line.includes('could not resolve call target')).length, 0)
 })
 
-test('same JSX element icon attributes are counted and diagnosed independently', async () => {
-  const dir = await makeBuildProject()
-  try {
-    await writeFile(
-      path.join(dir, 'src', 'main.jsx'),
-      `import 'material-symbols-baseline/outlined.css'
+test('same JSX element icon attributes are counted and diagnosed independently', async (t) => {
+  const dir = await makeProject(t, {
+    react: true,
+    files: {
+      'src/main.jsx': `import 'material-symbols-baseline/outlined.css'
 import { icon } from 'material-symbols-baseline'
 export const a = icon('home')
 export function App() {
   return <Icon id="search" name="bad_one" />
 }
 `,
-    )
-    const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
-    await build({
-      root: dir,
-      logLevel: 'silent',
-      customLogger: logger,
+    },
+  })
+  const { logger, warnings, infos } = createTestLogger({ warn: true, info: true, warnOnce: true, infoOnce: true })
+  await build(
+    createViteConfig(dir, {
+      logger,
       plugins: [
         fontReducer({
           root: 'src',
@@ -173,32 +160,25 @@ export function App() {
           scan: (s) => s.files('**/*.jsx', s.jsx('Icon').attr('id'), s.jsx('Icon').attr('name')),
         }),
       ],
-    })
-    const unknown = warnings.filter((line) => line.includes('"bad_one" is not a known icon name'))
-    assert.equal(unknown.length, 1)
-    assert.ok(infos.some((line) => line.includes('variant "outlined": 2 icon(s)')))
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+    }),
+  )
+  const unknown = warnings.filter((line) => line.includes('"bad_one" is not a known icon name'))
+  assert.equal(unknown.length, 1)
+  assert.ok(infos.some((line) => line.includes('variant "outlined": 2 icon(s)')))
 })
 
-test('config.build.outDir is resolved from config.root when scan root is a subdirectory', async () => {
-  const firstDir = await makeBuildProject()
-  try {
-    await writeFile(
-      path.join(firstDir, 'src', 'main.jsx'),
-      `import 'material-symbols-baseline/outlined.css'\nexport const App = () => <div />\n`,
-    )
-    await mkdir(path.join(firstDir, 'src', 'dist'), { recursive: true })
-    await writeFile(
-      path.join(firstDir, 'src', 'dist', 'widget.jsx'),
-      `import { icon } from 'material-symbols-baseline'\nexport const w = icon('home')\n`,
-    )
-    const { logger, infos } = createTestLogger({ info: true, warnOnce: true })
-    await build({
-      root: firstDir,
-      logLevel: 'silent',
-      customLogger: logger,
+test('config.build.outDir is resolved from config.root when scan root is a subdirectory', async (t) => {
+  const firstDir = await makeProject(t, {
+    react: true,
+    files: {
+      'src/main.jsx': `import 'material-symbols-baseline/outlined.css'\nexport const App = () => <div />\n`,
+      'src/dist/widget.jsx': `import { icon } from 'material-symbols-baseline'\nexport const w = icon('home')\n`,
+    },
+  })
+  const { logger, infos } = createTestLogger({ info: true, warnOnce: true })
+  await build(
+    createViteConfig(firstDir, {
+      logger,
       plugins: [
         fontReducer({
           root: 'src',
@@ -207,35 +187,25 @@ test('config.build.outDir is resolved from config.root when scan root is a subdi
           scan: (s) => s.files('**/*.jsx', s.call('material-symbols-baseline', 'icon').arg(0)),
         }),
       ],
-    })
-    assert.ok(
-      infos.some((line) => line.includes('variant "outlined": 1 icon(s), 0 fallback count(s)')),
-      infos.join('\n'),
-    )
-  } finally {
-    await rm(firstDir, { recursive: true, force: true })
-  }
+    }),
+  )
+  assert.ok(
+    infos.some((line) => line.includes('variant "outlined": 1 icon(s), 0 fallback count(s)')),
+    infos.join('\n'),
+  )
 
-  const secondDir = await makeBuildProject()
-  try {
-    await writeFile(
-      path.join(secondDir, 'src', 'main.jsx'),
-      `import 'material-symbols-baseline/outlined.css'\nexport const App = () => <div />\n`,
-    )
-    await mkdir(path.join(secondDir, 'src', 'build'), { recursive: true })
-    await writeFile(
-      path.join(secondDir, 'src', 'build', 'ignored.jsx'),
-      `import { icon } from 'material-symbols-baseline'\nexport const ignored = icon('delete')\n`,
-    )
-    await writeFile(
-      path.join(secondDir, 'src', 'other.jsx'),
-      `import { icon } from 'material-symbols-baseline'\nexport const other = icon('menu')\n`,
-    )
-    const { logger, infos } = createTestLogger({ info: true, warnOnce: true })
-    await build({
-      root: secondDir,
-      logLevel: 'silent',
-      customLogger: logger,
+  const secondDir = await makeProject(t, {
+    react: true,
+    files: {
+      'src/main.jsx': `import 'material-symbols-baseline/outlined.css'\nexport const App = () => <div />\n`,
+      'src/build/ignored.jsx': `import { icon } from 'material-symbols-baseline'\nexport const ignored = icon('delete')\n`,
+      'src/other.jsx': `import { icon } from 'material-symbols-baseline'\nexport const other = icon('menu')\n`,
+    },
+  })
+  const { logger: secondLogger, infos: secondInfos } = createTestLogger({ info: true, warnOnce: true })
+  await build(
+    createViteConfig(secondDir, {
+      logger: secondLogger,
       build: { outDir: 'src/build', emptyOutDir: false },
       plugins: [
         fontReducer({
@@ -245,12 +215,10 @@ test('config.build.outDir is resolved from config.root when scan root is a subdi
           scan: (s) => s.files('**/*.jsx', s.call('material-symbols-baseline', 'icon').arg(0)),
         }),
       ],
-    })
-    assert.ok(
-      infos.some((line) => line.includes('variant "outlined": 1 icon(s), 0 fallback count(s)')),
-      infos.join('\n'),
-    )
-  } finally {
-    await rm(secondDir, { recursive: true, force: true })
-  }
+    }),
+  )
+  assert.ok(
+    secondInfos.some((line) => line.includes('variant "outlined": 1 icon(s), 0 fallback count(s)')),
+    secondInfos.join('\n'),
+  )
 })

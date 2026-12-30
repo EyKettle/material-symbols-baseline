@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFile, readFile, rm } from 'node:fs/promises'
+import { writeFile, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { build, createServer } from 'vite'
 import fontReducer from '../src/index.js'
@@ -13,7 +13,15 @@ import {
   transformFontMetricsToTtf,
 } from '../src/subset.js'
 import { findGlyphByBounds, parseFont, toTtf } from './font-helpers.js'
-import { repoRoot, makeMetricsProject, readAssetFiles, createTestLogger } from './helpers.js'
+import {
+  repoRoot,
+  makeProject,
+  createViteConfig,
+  createPluginDriver,
+  onCleanup,
+  readAssetFiles,
+  createTestLogger,
+} from './helpers.js'
 
 const EXPECTED = {
   mixed: {
@@ -178,132 +186,128 @@ test('metrics identity is an exact shortcut and preserves static bytes', async (
   assert.equal(transformed, raw)
 })
 
-test('build output applies metrics presets and custom values including empty subsets', async () => {
-  const dir = await makeMetricsProject()
-  try {
-    for (const [label, expected] of Object.entries(EXPECTED)) {
-      const main = `import 'material-symbols-baseline/outlined.css'\nimport { icon } from 'material-symbols-baseline'\nexport const a = icon('info')\n`
-      await writeFile(path.join(dir, 'src', 'main.jsx'), main)
-      const { logger, warnings } = createTestLogger({ warn: true, warnOnce: true })
-      const outDir = path.join(dir, `dist-${label}`)
-      await build({
-        root: dir,
-        logLevel: 'silent',
-        customLogger: logger,
+test('build output applies metrics presets and custom values including empty subsets', async (t) => {
+  const dir = await makeProject(t)
+  for (const [label, expected] of Object.entries(EXPECTED)) {
+    const main = `import 'material-symbols-baseline/outlined.css'\nimport { icon } from 'material-symbols-baseline'\nexport const a = icon('info')\n`
+    await writeFile(path.join(dir, 'src', 'main.jsx'), main)
+    const { logger, warnings } = createTestLogger({ warn: true, warnOnce: true })
+    const outDir = path.join(dir, `dist-${label}`)
+    await build(
+      createViteConfig(dir, {
+        logger,
         build: { outDir, emptyOutDir: true },
         plugins: [fontReducer({ root: 'src', logLevel: 'warn', metrics: expected.metrics })],
-      })
-      const files = await readAssetFiles(outDir)
-      const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
-      assert.equal(woff.length, 1)
-      const font = parseFont(await toTtf(files[woff[0]]))
-      assertMetrics(font, expected)
-      assert.equal(warnings.length, 0)
-    }
-
-    await writeFile(
-      path.join(dir, 'src', 'main.jsx'),
-      `import 'material-symbols-baseline/outlined.css'\nexport const a = 1\n`,
+      }),
     )
-    const outDir = path.join(dir, 'dist-empty')
-    await build({
-      root: dir,
-      logLevel: 'silent',
-      customLogger: { warn: () => {}, info: () => {}, error: () => {} },
-      build: { outDir, emptyOutDir: true },
-      plugins: [fontReducer({ root: 'src', logLevel: 'warn', metrics: 'latin' })],
-    })
     const files = await readAssetFiles(outDir)
     const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
     assert.equal(woff.length, 1)
     const font = parseFont(await toTtf(files[woff[0]]))
-    assert.equal(font.unitsPerEm, 1152)
-    assert.deepEqual(
-      [font.hhea.ascent, font.hhea.descent, font.hhea.lineGap],
-      [894, -66, 0],
-    )
-    assert.deepEqual(font.axes, ['FILL', 'GRAD', 'opsz', 'wght'])
-  } finally {
-    await rm(dir, { recursive: true, force: true })
+    assertMetrics(font, expected)
+    assert.equal(warnings.length, 0)
   }
+
+  await writeFile(
+    path.join(dir, 'src', 'main.jsx'),
+    `import 'material-symbols-baseline/outlined.css'\nexport const a = 1\n`,
+  )
+  const outDir = path.join(dir, 'dist-empty')
+  await build(
+    createViteConfig(dir, {
+      logger: { warn: () => {}, info: () => {}, error: () => {} },
+      build: { outDir, emptyOutDir: true },
+      plugins: [fontReducer({ root: 'src', logLevel: 'warn', metrics: 'latin' })],
+    }),
+  )
+  const files = await readAssetFiles(outDir)
+  const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
+  assert.equal(woff.length, 1)
+  const font = parseFont(await toTtf(files[woff[0]]))
+  assert.equal(font.unitsPerEm, 1152)
+  assert.deepEqual(
+    [font.hhea.ascent, font.hhea.descent, font.hhea.lineGap],
+    [894, -66, 0],
+  )
+  assert.deepEqual(font.axes, ['FILL', 'GRAD', 'opsz', 'wght'])
 })
 
-test('dev server serves metrics-transformed TTF quickly and rewrites CSS format', { timeout: 30000 }, async () => {
-  const dir = await makeMetricsProject()
-  try {
-    const { logger } = createTestLogger({ warnOnce: true })
-    const [prePlugin, cssPlugin] = await fontReducer({ root: 'src', logLevel: 'warn', metrics: 'latin' })
-    prePlugin.configResolved({ root: dir, logger, base: '/', command: 'serve' })
-    const css = `@font-face { font-family: "Material Symbols Baseline Outlined"; src: url(./material-symbols-outlined.woff2) format("woff2"); }`
-    const rewritten = await cssPlugin.transform.call({}, css, '/p/src/style.css')
-    assert.ok(rewritten && rewritten.code.includes('/@msb-font/material-symbols-outlined.ttf'))
-    assert.ok(rewritten.code.includes('format("truetype")'))
-    assert.ok(!rewritten.code.includes('format("woff2")'))
-    const unquoted = `@font-face { font-family: "Material Symbols Baseline Outlined"; src: url(./material-symbols-outlined.woff2) format(woff2); }`
-    const rewrittenUnquoted = await cssPlugin.transform.call({}, unquoted, '/p/src/style.css')
-    assert.ok(rewrittenUnquoted && rewrittenUnquoted.code.includes('format("truetype")'))
+test('dev server serves metrics-transformed TTF quickly and rewrites CSS format', { timeout: 30000 }, async (t) => {
+  const dir = await makeProject(t)
+  const { logger } = createTestLogger({ warnOnce: true })
+  const driver = await createPluginDriver(
+    t,
+    dir,
+    { root: 'src', logLevel: 'warn', metrics: 'latin' },
+    { command: 'serve', logger },
+  )
+  const css = `@font-face { font-family: "Material Symbols Baseline Outlined"; src: url(./material-symbols-outlined.woff2) format("woff2"); }`
+  const rewritten = await driver.cssTransform(css, '/p/src/style.css')
+  assert.ok(rewritten && rewritten.code.includes('/@msb-font/material-symbols-outlined.ttf'))
+  assert.ok(rewritten.code.includes('format("truetype")'))
+  assert.ok(!rewritten.code.includes('format("woff2")'))
+  const unquoted = `@font-face { font-family: "Material Symbols Baseline Outlined"; src: url(./material-symbols-outlined.woff2) format(woff2); }`
+  const rewrittenUnquoted = await driver.cssTransform(unquoted, '/p/src/style.css')
+  assert.ok(rewrittenUnquoted && rewrittenUnquoted.code.includes('format("truetype")'))
 
-    const [identityPre, identityCss] = await fontReducer({ root: 'src', logLevel: 'warn' })
-    identityPre.configResolved({ root: dir, logger, base: '/', command: 'serve' })
-    const identity = await identityCss.transform.call({}, css, '/p/src/style.css')
-    assert.ok(identity && identity.code.includes('/@msb-font/material-symbols-outlined.woff2'))
-    assert.ok(identity.code.includes('format("woff2")'))
+  const identityDriver = await createPluginDriver(
+    t,
+    dir,
+    { root: 'src', logLevel: 'warn' },
+    { command: 'serve', logger },
+  )
+  const identity = await identityDriver.cssTransform(css, '/p/src/style.css')
+  assert.ok(identity && identity.code.includes('/@msb-font/material-symbols-outlined.woff2'))
+  assert.ok(identity.code.includes('format("woff2")'))
 
-    const server = await createServer({
-      root: dir,
-      configFile: false,
-      logLevel: 'silent',
+  const server = await createServer(
+    createViteConfig(dir, {
       server: { host: '127.0.0.1', port: 0, middlewareMode: false, fs: { allow: [dir, repoRoot] } },
       plugins: [fontReducer({ root: 'src', logLevel: 'warn', metrics: 'latin' })],
-    })
-    try {
-      await writeFile(
-        path.join(dir, 'src', 'main.jsx'),
-        `import 'material-symbols-baseline/outlined.css'\nexport const a = 1\n`,
-      )
-      await server.listen()
-      const address = server.httpServer.address()
-      const base = `http://${address.address}:${address.port}`
-      const url = `${base}/@msb-font/material-symbols-outlined.ttf`
-      const started = Date.now()
-      const first = await fetch(url)
-      const firstElapsed = Date.now() - started
-      assert.equal(first.status, 200)
-      assert.equal(first.headers.get('content-type'), 'font/ttf')
-      assert.ok(firstElapsed < 5000, `first dev font response took ${firstElapsed}ms`)
-      const firstBytes = Buffer.from(await first.arrayBuffer())
-      assert.equal(firstBytes.toString('latin1', 0, 4), '\x00\x01\x00\x00')
-      const font = parseFont(firstBytes)
-      assertMetrics(font, EXPECTED.latin)
-      const second = await fetch(url)
-      assert.equal(second.status, 200)
-      const secondBytes = Buffer.from(await second.arrayBuffer())
-      assert.deepEqual(secondBytes, firstBytes)
-      const etag = first.headers.get('etag')
-      assert.ok(etag && etag.startsWith('"'))
-      assert.equal(second.headers.get('etag'), etag)
-      assert.equal(first.headers.get('cache-control'), 'no-cache')
-      assert.equal(first.headers.get('content-length'), String(firstBytes.length))
-      const notModified = await fetch(url, { headers: { 'If-None-Match': etag } })
-      assert.equal(notModified.status, 304)
-      assert.equal(notModified.headers.get('etag'), etag)
-      assert.equal((await notModified.arrayBuffer()).byteLength, 0)
-      const weakMatch = await fetch(url, { headers: { 'If-None-Match': `W/${etag}` } })
-      assert.equal(weakMatch.status, 304)
-      const head = await fetch(url, { method: 'HEAD' })
-      assert.equal(head.status, 200)
-      assert.equal(head.headers.get('content-length'), String(firstBytes.length))
-      assert.equal((await head.arrayBuffer()).byteLength, 0)
-      const cssUrl = new URL(path.posix.join('/@fs', repoRoot.replaceAll('\\', '/'), 'assets/outlined.css'), base)
-      const cssResponse = await fetch(cssUrl)
-      assert.equal(cssResponse.status, 200)
-      const cssModule = await cssResponse.text()
-      assert.match(cssModule, /material-symbols-outlined\.ttf/)
-      assert.match(cssModule, /format\((?:\\?")truetype(?:\\?")\)/)
-    } finally {
-      await server.close()
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+    }),
+  )
+  onCleanup(t, () => server.close())
+  await writeFile(
+    path.join(dir, 'src', 'main.jsx'),
+    `import 'material-symbols-baseline/outlined.css'\nexport const a = 1\n`,
+  )
+  await server.listen()
+  const address = server.httpServer.address()
+  const base = `http://${address.address}:${address.port}`
+  const url = `${base}/@msb-font/material-symbols-outlined.ttf`
+  const started = Date.now()
+  const first = await fetch(url)
+  const firstElapsed = Date.now() - started
+  assert.equal(first.status, 200)
+  assert.equal(first.headers.get('content-type'), 'font/ttf')
+  assert.ok(firstElapsed < 5000, `first dev font response took ${firstElapsed}ms`)
+  const firstBytes = Buffer.from(await first.arrayBuffer())
+  assert.equal(firstBytes.toString('latin1', 0, 4), '\x00\x01\x00\x00')
+  const font = parseFont(firstBytes)
+  assertMetrics(font, EXPECTED.latin)
+  const second = await fetch(url)
+  assert.equal(second.status, 200)
+  const secondBytes = Buffer.from(await second.arrayBuffer())
+  assert.deepEqual(secondBytes, firstBytes)
+  const etag = first.headers.get('etag')
+  assert.ok(etag && etag.startsWith('"'))
+  assert.equal(second.headers.get('etag'), etag)
+  assert.equal(first.headers.get('cache-control'), 'no-cache')
+  assert.equal(first.headers.get('content-length'), String(firstBytes.length))
+  const notModified = await fetch(url, { headers: { 'If-None-Match': etag } })
+  assert.equal(notModified.status, 304)
+  assert.equal(notModified.headers.get('etag'), etag)
+  assert.equal((await notModified.arrayBuffer()).byteLength, 0)
+  const weakMatch = await fetch(url, { headers: { 'If-None-Match': `W/${etag}` } })
+  assert.equal(weakMatch.status, 304)
+  const head = await fetch(url, { method: 'HEAD' })
+  assert.equal(head.status, 200)
+  assert.equal(head.headers.get('content-length'), String(firstBytes.length))
+  assert.equal((await head.arrayBuffer()).byteLength, 0)
+  const cssUrl = new URL(path.posix.join('/@fs', repoRoot.replaceAll('\\', '/'), 'assets/outlined.css'), base)
+  const cssResponse = await fetch(cssUrl)
+  assert.equal(cssResponse.status, 200)
+  const cssModule = await cssResponse.text()
+  assert.match(cssModule, /material-symbols-outlined\.ttf/)
+  assert.match(cssModule, /format\((?:\\?")truetype(?:\\?")\)/)
 })

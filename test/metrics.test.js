@@ -1,8 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, symlink } from 'node:fs/promises'
-import { realpathSync } from 'node:fs'
-import os from 'node:os'
+import { writeFile, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { build, createServer } from 'vite'
 import fontReducer from '../src/index.js'
@@ -15,31 +13,7 @@ import {
   transformFontMetricsToTtf,
 } from '../src/subset.js'
 import { findGlyphByBounds, parseFont, toTtf } from './font-helpers.js'
-
-const repoRoot = realpathSync.native(path.resolve(import.meta.dirname, '..'))
-const tmpRoot = realpathSync.native(os.tmpdir())
-const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir'
-
-async function makeProject() {
-  const dir = await mkdtemp(path.join(tmpRoot, 'msb-metrics-'))
-  await mkdir(path.join(dir, 'src'), { recursive: true })
-  await mkdir(path.join(dir, 'node_modules'), { recursive: true })
-  await symlink(repoRoot, path.join(dir, 'node_modules', 'material-symbols-baseline'), dirLinkType)
-  await symlink(path.join(repoRoot, 'node_modules', 'vite'), path.join(dir, 'node_modules', 'vite'), dirLinkType)
-  await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'fixture', private: true, type: 'module' }))
-  await writeFile(
-    path.join(dir, 'index.html'),
-    '<!doctype html><html><body><script type="module" src="/src/main.jsx"></script></body></html>',
-  )
-  return dir
-}
-
-async function listDir(dir) {
-  const entries = await readdir(path.join(dir, 'assets'))
-  const files = {}
-  for (const name of entries) files[name] = await readFile(path.join(dir, 'assets', name))
-  return files
-}
+import { repoRoot, makeMetricsProject, readAssetFiles, createTestLogger } from './helpers.js'
 
 const EXPECTED = {
   mixed: {
@@ -205,18 +179,12 @@ test('metrics identity is an exact shortcut and preserves static bytes', async (
 })
 
 test('build output applies metrics presets and custom values including empty subsets', async () => {
-  const dir = await makeProject()
+  const dir = await makeMetricsProject()
   try {
     for (const [label, expected] of Object.entries(EXPECTED)) {
       const main = `import 'material-symbols-baseline/outlined.css'\nimport { icon } from 'material-symbols-baseline'\nexport const a = icon('info')\n`
       await writeFile(path.join(dir, 'src', 'main.jsx'), main)
-      const warnings = []
-      const logger = {
-        warn: (message) => warnings.push(String(message)),
-        info: () => {},
-        error: () => {},
-        warnOnce: (message) => warnings.push(String(message)),
-      }
+      const { logger, warnings } = createTestLogger({ warn: true, warnOnce: true })
       const outDir = path.join(dir, `dist-${label}`)
       await build({
         root: dir,
@@ -225,7 +193,7 @@ test('build output applies metrics presets and custom values including empty sub
         build: { outDir, emptyOutDir: true },
         plugins: [fontReducer({ root: 'src', logLevel: 'warn', metrics: expected.metrics })],
       })
-      const files = await listDir(outDir)
+      const files = await readAssetFiles(outDir)
       const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
       assert.equal(woff.length, 1)
       const font = parseFont(await toTtf(files[woff[0]]))
@@ -245,7 +213,7 @@ test('build output applies metrics presets and custom values including empty sub
       build: { outDir, emptyOutDir: true },
       plugins: [fontReducer({ root: 'src', logLevel: 'warn', metrics: 'latin' })],
     })
-    const files = await listDir(outDir)
+    const files = await readAssetFiles(outDir)
     const woff = Object.keys(files).filter((name) => name.endsWith('.woff2'))
     assert.equal(woff.length, 1)
     const font = parseFont(await toTtf(files[woff[0]]))
@@ -261,9 +229,9 @@ test('build output applies metrics presets and custom values including empty sub
 })
 
 test('dev server serves metrics-transformed TTF quickly and rewrites CSS format', { timeout: 30000 }, async () => {
-  const dir = await makeProject()
+  const dir = await makeMetricsProject()
   try {
-    const logger = { warn: () => {}, info: () => {}, error: () => {}, warnOnce: () => {} }
+    const { logger } = createTestLogger({ warnOnce: true })
     const [prePlugin, cssPlugin] = await fontReducer({ root: 'src', logLevel: 'warn', metrics: 'latin' })
     prePlugin.configResolved({ root: dir, logger, base: '/', command: 'serve' })
     const css = `@font-face { font-family: "Material Symbols Baseline Outlined"; src: url(./material-symbols-outlined.woff2) format("woff2"); }`

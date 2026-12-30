@@ -7,6 +7,11 @@ Automated patch releases that only refresh upstream Google Fonts assets are omit
 
 ## [Unreleased]
 
+### Fixed
+
+- Stop emitting package fonts into SSR build outputs when SSR asset emission is enabled (`ssrEmitAssets` or `environments.ssr.build.emitAssets`): SSR CSS now omits Material Symbols Baseline `@font-face` rules while keeping icon class rules, and the referenced full-font WOFF2 assets are removed from the SSR bundle.
+  This prevents downstream SSR asset movers (such as `@cloudflare/vite-plugin`) from moving the ~4 MB full fonts into public client assets; client font subsetting and client icon scanning are unchanged.
+
 ## [0.2.2] - 2026-12-27
 
 ### Fixed

@@ -103,6 +103,9 @@ icon("home")
 `icon` returns its argument unchanged and types it as `IconName`, the union of all 4,326 ligature names in the fonts.
 The plugin counts calls to this package's `icon` export during each module `transform`, so you do not need a scan rule for them.
 
+> [!TIP]
+> The `IconName` union type used by the `icon` function can be imported via `import { IconName } from "material-symbols-baseline"`, which is helpful for component development.
+
 ### Options
 
 | Option | Type | Default | Effect |

@@ -101,6 +101,9 @@ icon("home")
 
 插件会自动统计 `icon` 导出的调用情况，无需手动补充扫描规则。
 
+> [!TIP]
+> `icon` 函数所使用的 `IconName` 联合类型可以通过 `import { IconName } from "material-symbols-baseline"` 导入，方便组件开发。
+
 ### 选项
 
 | 选项 | 类型 | 默认 | 作用 |
